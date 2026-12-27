@@ -1,5 +1,9 @@
 # FTLC CUDA 0.6 development preview
 
+These measurements use the pre-fusion commit `d9bbbdb`. Check out that
+revision for the original compiler timing protocol. See the separate
+[map fusion evaluation](fusion.md) for multi-kernel results.
+
 The preview recognizes 15 computations and retains the 0.5 timing corpus.
 It has **not met the release criteria**. All results below use the opt-in
 `--cooperative` mode and stock NVCC with contraction enabled.

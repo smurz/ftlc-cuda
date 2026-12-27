@@ -24,10 +24,9 @@ def automatic_unroll(arch, schedule_name):
     return DEFAULT_UNROLL
 
 
-def entry(ir, kernel, optimize_ptx, specialized, unroll, cooperative, arch):
-    body = KernelBody(parse_blocks(function(ir, kernel.signature)), kernel.inputs)
+def entry(body, kernel, optimize_ptx, specialized, unroll, cooperative, arch, *, fused=False):
     fast, chosen = [], None
-    if optimize_ptx and cooperative and not specialized:
+    if optimize_ptx and cooperative and not specialized and not fused:
         fast, chosen = schedule(body, [])
     if unroll is None:
         unroll = automatic_unroll(arch, chosen)
@@ -42,7 +41,7 @@ def entry(ir, kernel, optimize_ptx, specialized, unroll, cooperative, arch):
     elif chosen:
         code = fast + code
     elif optimize_ptx and cooperative:
-        code = stream_output(body, code)
+        code = stream_output(body, code, fused_ada=fused and arch == "sm_89")
     params = [f".param .{body.types[param.kind]} {param.symbol}"
               for param in kernel.inputs if not param.builtin]
     registers = [f".reg .{body.types[kind]} %v{name[1:]};" for name, kind in body.kinds.items()]
@@ -55,7 +54,7 @@ def entry(ir, kernel, optimize_ptx, specialized, unroll, cooperative, arch):
 
 
 def translate(ir, kernels, arch, optimize_ptx=True, specialize_zero=(),
-              unroll=DEFAULT_UNROLL, cooperative=False, schedules=None):
+              unroll=DEFAULT_UNROLL, cooperative=False, schedules=None, fusions=()):
     if arch not in ARCHITECTURES or not kernels:
         raise ValueError("expected a supported architecture and at least one kernel")
     if unroll is not None and unroll not in UNROLL_WIDTHS:
@@ -64,10 +63,16 @@ def translate(ir, kernels, arch, optimize_ptx=True, specialize_zero=(),
     parts = [f".version {PTX_VERSION.get(arch, '7.8')}", f".target {arch}", ".address_size 64"]
     for kernel in kernels:
         try:
-            code, chosen = entry(ir, kernel, optimize_ptx, selected.get(kernel.name), unroll, cooperative, arch)
+            body = KernelBody(parse_blocks(function(ir, kernel.signature)), kernel.inputs)
+            code, chosen = entry(body, kernel, optimize_ptx, selected.get(kernel.name), unroll, cooperative, arch)
             parts.append(code)
             if chosen and schedules is not None:
                 schedules[kernel.name] = chosen
         except (ValueError, KeyError, IndexError, OverflowError) as exc:
             raise ValueError(f"cannot lower {kernel.name}: {exc}") from exc
+    if fusions:
+        from .fusion import fuse
+        for kernel, body in fuse(ir, kernels, fusions):
+            code, _ = entry(body, kernel, optimize_ptx, (), unroll, cooperative, arch, fused=True)
+            parts.append(code)
     return "\n".join(parts) + "\n"

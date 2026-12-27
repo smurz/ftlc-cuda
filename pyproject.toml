@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ftlc-cuda"
-version = "0.6.0.dev1"
+version = "0.6.0.dev2"
 description = "Experimental FTLC IR to NVIDIA PTX compiler for a subset of CUDA C++"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.1"

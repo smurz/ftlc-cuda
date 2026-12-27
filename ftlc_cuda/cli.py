@@ -108,7 +108,7 @@ def compile_file(args, compiler=None):
                 kernels = parse(source)
             except ValueError as exc:
                 return fallback(args, work, exc)
-            names = ", ".join(k.name for k in kernels)
+            names = ", ".join([*(k.name for k in kernels), *(s.partition("=")[0] for s in args.fuse)])
             if compiler is None:
                 compiler = verified_compiler(args.ftlc, work, args.prepared)
             ir = emit_ir(kernels, compiler, work)
@@ -124,7 +124,7 @@ def compile_file(args, compiler=None):
             try:
                 schedules = {}
                 ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, guards,
-                                args.unroll, args.cooperative, schedules).encode("ascii")
+                                args.unroll, args.cooperative, schedules, args.fuse).encode("ascii")
                 if args.cooperative and args.verbose:
                     print("cooperative entries", len(schedules), file=sys.stderr)
                     for name, rule in schedules.items():
@@ -220,6 +220,8 @@ def main(argv=None, prepared=None):
     parser.add_argument("--ptx", action="store_true", help="emit PTX without invoking ptxas")
     parser.add_argument("--unroll", type=int, choices=UNROLL_WIDTHS,
                         help="override automatic counted-loop width (1 disables)")
+    parser.add_argument("--fuse", action="append", default=[], metavar="NAME=FIRST,SECOND,...",
+                        help="add a fused FP32 map with register forwarding, repeatable")
     parser.add_argument("--cooperative", action="store_true",
                         help="allow independent output scheduling, privatized atomics and FP reassociation")
     parser.add_argument("--no-ptx-opt", action="store_true", help="skip backend peephole optimizations")
@@ -236,6 +238,9 @@ def main(argv=None, prepared=None):
     try:
         args = parser.parse_intermixed_args(argv)
         args.prepared = prepared
+        if args.fuse and (args.optimize_ptx or args.fallback_nvcc or args.auto_specialize
+                          or args.specialize_zero or args.batch):
+            raise ValueError("--fuse requires single-source CUDA without guards or NVCC fallback")
         if args.worker:
             return compile_stream(args)
         if not args.sources or not args.output:

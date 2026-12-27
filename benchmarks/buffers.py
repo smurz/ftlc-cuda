@@ -39,18 +39,21 @@ class Buffers:
     def reset(self):
         self.driver.upload(*self.arrays[self.case.out])
 
-    def verify(self, count):
+    def verify(self, count, *, intermediates=None):
         for index, (ptr, initial) in self.arrays.items():
             actual = np.empty_like(initial)
             self.driver.download(ptr, actual)
             if (np.any(actual[:GUARD_BYTES] != CANARY) or np.any(actual[-GUARD_BYTES:] != CANARY)):
                 raise ValueError(f"damaged guard on argument {index}")
-            if index != self.case.out:
+            if index == self.case.out:
+                expected = self.case.result(count)
+            elif intermediates is not None and index in intermediates:
+                expected = intermediates[index]
+            else:
                 if not np.array_equal(actual, initial):
                     raise ValueError(f"modified input {index}")
                 continue
             result = actual[GUARD_BYTES:-GUARD_BYTES].view(self.case.args[index].dtype)
-            expected = self.case.result(count)
             if expected.shape != result.shape or expected.dtype != result.dtype:
                 raise ValueError("oracle shape or dtype mismatch")
             if self.case.entry == "softmax":

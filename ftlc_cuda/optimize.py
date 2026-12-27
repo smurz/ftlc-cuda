@@ -54,7 +54,7 @@ def reuse_predicates(lines):
         previous = match[1] if match else None
 
 
-def stream_output(body, code):
+def stream_output(body, code, *, fused_ada=False):
     """Prefer retaining inputs for acyclic maps with several reads and one write."""
     visited = set()
     for label in body.blocks:
@@ -66,10 +66,14 @@ def stream_output(body, code):
     # A third stream can evict two reusable input streams from L2 on Ada.
     if len(reads) < 2 or len(writes) != 1:
         return code
-    targets = writes.copy()
+    targets = set(writes)
+    if fused_ada:
+        # The Ada pilot favored retaining two input streams across repeated calls.
+        retained = 2
+        targets.update(reads[:-retained])
     # Keep a conditionally fetched payload in cache ahead of its dense mask.
     if any(line.startswith("setp.") and ".f32 " in line for line in code[reads[0]:reads[1]]):
-        targets.append(reads[0])
+        targets.add(reads[0])
     hinted = code.copy()
     for index in targets:
         op, args = code[index].removesuffix(";").split(" ", 1)

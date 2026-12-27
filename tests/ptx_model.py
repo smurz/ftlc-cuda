@@ -58,9 +58,16 @@ def lane(code, labels, regs, params, memory):
             pc = labels[dst]
         elif op.startswith("ld.param."):
             regs[dst] = params[values[0][1:-1]]
+        elif op == "createpolicy.fractional.L2::evict_first.b64":
+            # Eviction priority affects residency only. Track the policy operand.
+            if values != ["1.0"]:
+                raise ValueError("unexpected eviction fraction")
+            regs[dst] = "evict_first"
         elif op.startswith("ld.global."):
             regs[dst] = memory[address(values[0])]
         elif op.startswith("st.global."):
+            if ".L2::cache_hint." in op and read(values[1]) != "evict_first":
+                raise ValueError("unexpected cache policy")
             memory[address(dst)] = read(values[0])
         elif op == "atom.global.add.u32":
             addr = address(values[0])
@@ -77,8 +84,9 @@ def lane(code, labels, regs, params, memory):
             regs[dst] = read(values[0] if read(values[2]) else values[1])
         elif op.startswith(("mov.", "cvt.")):
             regs[dst] = read(values[0])
-        elif op.startswith(("sub.", "add.", "mul.", "max.", "and.", "shl.", "shr.")):
-            func = {"sub": operator.sub, "add": operator.add, "mul": operator.mul, "max": max, "and": operator.and_,
+        elif op.startswith(("sub.", "add.", "mul.", "max.", "min.", "and.", "shl.", "shr.")):
+            func = {"sub": operator.sub, "add": operator.add, "mul": operator.mul, "max": max, "min": min,
+                    "and": operator.and_,
                     "shl": operator.lshift, "shr": operator.rshift}[op.split(".")[0]]
             result = func(*map(read, values))
             regs[dst] = f32(result) if op.endswith(".f32") else result

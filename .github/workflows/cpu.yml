@@ -42,3 +42,8 @@ jobs:
             cmp "batch/$(basename "$source" .cu).ptx" "$(basename "$source").cooperative.ptx"
           done
           if grep -q 'ftlc_scalar:' ./*.cu.ptx; then exit 1; fi
+          ftlc-cuda --cooperative --ptx ../examples/elementwise.cu -o fused.ptx \
+            --fuse mix_relu=mix,relu --fuse mix_loss=mix,relu,squared_error \
+            --fuse bounded_loss=mix,clamp_unit,relu,squared_error
+          test "$(grep -c '^.visible .entry ' fused.ptx)" -eq 8
+          grep -q '^.visible .entry bounded_loss(' fused.ptx

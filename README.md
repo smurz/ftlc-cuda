@@ -6,9 +6,15 @@ FTLC 0.4.26, translates the optimized text IR to PTX and optionally runs
 NVIDIA `ptxas` to produce a CUBIN. Each kernel has its original name and
 argument order. The generated host adapter is never run.
 
-**0.6 development preview** adds a [persistent compiler](#compile-in-a-worker)
-and five guarded GPU schedules. The compiler recognizes 15 computations
-from typed FTLC IR. [Preview results and limits](docs/optimization-06.md).
+**0.6 development preview** can [fuse a chain of FP32 maps](#fuse-elementwise-kernels)
+and run as a [persistent compiler](#compile-in-a-worker). It also recognizes
+15 guarded GPU schedules from typed FTLC IR.
+
+### Single-kernel and build measurements
+
+The following numbers are from the [previous preview build](docs/optimization-06.md)
+at `d9bbbdb`. The original benchmark suite contains individual kernels.
+Fusion has its own [multi-kernel measurements](docs/fusion.md#evaluation).
 
 | 0.6 preview vs stock NVCC | Paired speedup | Target |
 | --- | ---: | ---: |
@@ -129,6 +135,24 @@ serially until EOF and uses the same options for each. A failed request
 returns `{"ok": false, "error": "..."}` and preserves the previous file.
 Subsequent requests can still succeed. The process exits nonzero if any
 request failed. Keep this process private to trusted build inputs.
+
+## Fuse elementwise kernels
+
+```bash
+python3 -m ftlc_cuda examples/elementwise.cu --cooperative -arch=sm_89 \
+  --fuse mix_loss=mix,relu,squared_error -o artifacts/loss.cubin
+```
+
+Launch `mix_loss(x, y, alpha, target, dst, n)` once to replace three
+consecutive launches over the same range. The added entry keeps both
+intermediate results in registers. Original entries remain available.
+Only use this when the temporary arrays have no other consumers.
+Across three chains and three sizes on an RTX 4080 Laptop GPU, the
+geometric mean speedup was **2.91× over separate NVCC launches** and
+**1.24× over hand-fused NVCC** on two seeds. The median case against
+hand fusion was 1.00×. Large arrays accounted for most of the gain.
+The benchmark replays warm CUDA Graphs with reused inputs.
+See [the contract, timings and limitations](docs/fusion.md).
 
 ## Cooperative scheduling
 

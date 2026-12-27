@@ -85,12 +85,16 @@ class Driver(ExitStack):
         self.call("cuLaunchKernel", kernel, *case.grid, *case.block, 0, self.stream, params, None)
 
     def graph(self, stack, kernel, case, params, count):
+        return self.sequence_graph(stack, [(kernel, case, params)], count)
+
+    def sequence_graph(self, stack, launches, count):
         # Capture a fixed batch so Python dispatch latency cannot starve small kernels.
         graph = PTR()
         self.call("cuStreamBeginCapture_v2", self.stream, CAPTURE_THREAD_LOCAL)
         try:
             for _ in range(count):
-                self.launch(kernel, case, params)
+                for kernel, case, params in launches:
+                    self.launch(kernel, case, params)
         finally:
             self.call("cuStreamEndCapture", self.stream, ct.byref(graph))
         stack.callback(self.call, "cuGraphDestroy", graph)
