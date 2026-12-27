@@ -4,6 +4,32 @@
 #define FTLC_MARKER extern "C" __attribute__((noinline))
 volatile unsigned ftlc_effect;
 
+// Only the conversion intrinsics use the two 16-bit storage types.
+using __half = unsigned short;
+using __nv_bfloat16 = unsigned short;
+
+FTLC_MARKER float __half2float(__half x) {
+    return ftlc_effect + x;
+}
+FTLC_MARKER __half __float2half_rn(float x) {
+    return ftlc_effect + x;
+}
+FTLC_MARKER float __bfloat162float(__nv_bfloat16 x) {
+    return ftlc_effect + x;
+}
+FTLC_MARKER __nv_bfloat16 __float2bfloat16_rn(float x) {
+    return ftlc_effect + x;
+}
+FTLC_MARKER float ftlc_exp_f32(float x) {
+    return ftlc_effect + x;
+}
+#define __expf ftlc_exp_f32
+
+FTLC_MARKER unsigned ftlc_barrier(unsigned token) {
+    ftlc_effect = token;
+    return ftlc_effect;
+}
+
 FTLC_MARKER float ftlc_min_f32(float a, float b) {
     return ftlc_effect + a + b;
 }

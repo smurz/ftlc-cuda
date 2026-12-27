@@ -4,12 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ftlc-cuda"
-version = "0.1.1"
+version = "0.2.0"
 description = "Experimental FTLC IR to NVIDIA PTX compiler for a subset of CUDA C++"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.1"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
+
+[project.optional-dependencies]
+bench = ["numpy>=2"]
 
 [project.scripts]
 ftlc-cuda = "ftlc_cuda.cli:main"

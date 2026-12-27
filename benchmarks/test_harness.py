@@ -1,0 +1,90 @@
+"""CPU fault injection for benchmark readers and the launch ABI."""
+
+from contextlib import ExitStack
+from copy import deepcopy
+import unittest
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+if np is not None:
+    from .buffers import Buffers, GUARD_BYTES
+    from .cases import cases
+    from .driver import U64
+    from .report import validate
+    from .run import orders
+
+
+class Memory:
+    def __init__(self):
+        self.memory = {}
+
+    def malloc(self, stack, size):
+        return U64(len(self.memory) + 1)
+
+    def upload(self, ptr, data):
+        self.memory[ptr.value] = data.copy()
+
+    def download(self, ptr, data):
+        data[:] = self.memory[ptr.value]
+
+
+@unittest.skipIf(np is None, "install numpy>=2 to run the benchmark tests")
+class Fixtures(unittest.TestCase):
+    def test_buffers(self):
+        for case in cases("edge", 0):
+            with self.subTest(case=case.name), ExitStack() as stack:
+                fake = Memory()
+                buffers = Buffers(fake, stack, case)
+                ptr = buffers.arrays[case.out][0].value
+                actual = fake.memory[ptr]
+                result = actual[GUARD_BYTES:-GUARD_BYTES].view(case.expected.dtype)
+                result[:] = case.result(2)
+                buffers.verify(2)
+                actual[-1] ^= 1
+                with self.assertRaisesRegex(ValueError, "guard"):
+                    buffers.verify(2)
+                actual[-1] ^= 1
+                result[0] = result[0] + 1
+                with self.assertRaises((ValueError, AssertionError)):
+                    buffers.verify(2)
+                buffers.reset()
+                for i, (ptr, _) in buffers.arrays.items():
+                    if i != case.out and i < case.out:
+                        fake.memory[ptr.value][GUARD_BYTES] ^= 1
+                        with self.assertRaisesRegex(ValueError, "input"):
+                            buffers.verify(2)
+                        break
+
+    def test_balance(self):
+        for arms in [("a", "b"), ("a", "b", "c")]:
+            rows = list(orders(arms, 12))
+            for column in zip(*rows):
+                self.assertEqual({column.count(a) for a in arms}, {len(rows)//len(arms)})
+            self.assertTrue(all(a == b[::-1] for a, b in zip(rows[::2], rows[1::2])))
+
+    def test_incomplete_series(self):
+        arms = ["stock", "ftlc"]
+        key = "edge/saxpy"
+        rows = [dict(event="start", keys=[key], seed=0, pairs=6, reference=arms[0], arch="sm_89",
+                     check_only=False, batch=4, time=1),
+                dict(event="case", key=key, arms=arms, entry="saxpy", source="saxpy",
+                     outputs=1025, grid=[5, 1, 1], block=[256, 1, 1])]
+        for arm in arms:
+            build = dict(tool=arm, kernel_file="saxpy.cu", arch="sm_89", seconds=1, sha256="0"*64)
+            rows.extend([dict(event="load", arm=arm, build=build), dict(event="direct", arm=arm)])
+        rows.extend(dict(event="warm", arm=a) for a in arms)
+        for i, order in enumerate(orders(arms, 6)):
+            rows.append(dict(event="pair", order=order, index=i, us={"stock": 2, "ftlc": 1}))
+        rows.extend([dict(event="verified", key=key), dict(event="complete", count=1, time=2)])
+        self.assertEqual(len(validate(rows)[1]), 1)
+        for invalid in ([], rows[:-1], rows[1:], rows + [{"event": "FAIL"}], rows[:-3]+rows[-2:]):
+            with self.assertRaises(ValueError):
+                validate(invalid)
+        for bad in (0, -1, float("nan")):
+            invalid = deepcopy(rows)
+            invalid[-3]["us"]["ftlc"] = bad
+            with self.assertRaises(ValueError):
+                validate(invalid)

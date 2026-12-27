@@ -1,4 +1,4 @@
-"""Assemble all examples for both targets and build NVCC references. Never load a GPU driver."""
+"""Assemble all examples for requested targets and build NVCC references. Never load a GPU driver."""
 
 import argparse
 from hashlib import sha256
@@ -33,6 +33,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="fresh directory for logs and cubins")
     parser.add_argument("--nvcc", default=os.getenv("NVCC", "nvcc"))
+    sys.path.insert(0, str(ROOT))
+    from ftlc_cuda.backend import ARCHITECTURES
+    parser.add_argument("--arch", nargs="+", choices=ARCHITECTURES, default=ARCHITECTURES)
+    parser.add_argument("--unroll", type=int, help="override counted loop width for an ablation")
+    parser.add_argument("--nvcc-guard", action="store_true", help="also version NVCC PTX for affine")
+    parser.add_argument("--sources", nargs="+", help="restrict to the given example stems")
     args = parser.parse_args()
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     os.environ["PYTHONPATH"] = str(ROOT)
@@ -43,12 +49,16 @@ def main():
     if not nvcc:
         raise ValueError("set NVCC or add nvcc to PATH")
     files = sorted((ROOT / "examples").glob("*.cu"))
+    if args.sources:
+        files = [f for f in files if f.stem in args.sources]
+        if len(files) != len(args.sources):
+            raise ValueError("unknown or duplicate example")
     if not files:
         raise ValueError("no examples")
     args.out.mkdir(parents=True)
     with (args.out / "build.jsonl").open("x") as log, tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
-        for arch in ("sm_86", "sm_89"):
+        for arch in args.arch:
             for source in files:
                 shutil.copyfile(source, work / source.name)
                 output = args.out / arch / source.stem
@@ -59,12 +69,25 @@ def main():
                     "nvcc": [str(Path(nvcc).resolve()), "-std=c++20", "--cubin", "--fmad=false",
                              flag, "-Xptxas=-v", source.name],
                 }
+                if args.unroll is not None:
+                    commands["ftlc"].extend(["--unroll", str(args.unroll)])
                 if source.stem == "optional_bias":
                     commands["guarded"] = commands["ftlc"] + [
                         "--specialize-zero", "affine.bias", "--specialize-zero", "affine.clamp"]
+                commands["stock"] = [arg for arg in commands["nvcc"] if arg != "--fmad=false"]
+                if args.nvcc_guard and source.stem == "optional_bias":
+                    ptx = work / "stock.ptx"
+                    subprocess.run([nvcc, "-std=c++20", "--ptx", flag, source.name, "-o", ptx.name],
+                                   cwd=work, check=True)
+                    shutil.copyfile(ptx, output / ptx.name)
+                    commands["nvguard"] = [sys.executable, "-B", "-m", "ftlc_cuda", ptx.name, flag, "-v",
+                                           "--optimize-ptx", "--specialize-zero", "affine.2",
+                                           "--specialize-zero", "affine.4"]
                 for key, command in commands.items():
                     result = build(key, [*command, "-o", f"{key}.cubin"], work, output)
-                    print(json.dumps(dict(kernel_file=source.name, arch=arch, tool=key, **result)),
+                    print(json.dumps(dict(kernel_file=source.name, arch=arch, tool=key,
+                                          source_sha256=sha256(source.read_bytes()).hexdigest(),
+                                          options=command[1:], **result)),
                           file=log, flush=True)
                 print(arch, source.name, *commands, flush=True)
 

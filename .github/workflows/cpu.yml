@@ -1,0 +1,37 @@
+name: Compiler and benchmark CPU checks
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the compiler and benchmark dependencies
+        run: python -m pip install '.[bench]'
+      - name: Fetch the pinned Linux compiler
+        run: |
+          mkdir -p artifacts
+          curl --fail --location --retry 2 https://github.com/rysana-os/ftlc/releases/download/0.4.26/ftlc-x64-linux -o artifacts/ftlc
+          echo '35bc9b7788f7ef1c1d06a6cd2fb5c19b9ebf605885cfb7be2b5abb9445e9a61c  artifacts/ftlc' | sha256sum -c -
+          echo "FTLC=$PWD/artifacts/ftlc" >> "$GITHUB_ENV"
+      - name: Run offline tests and translate every example with the installed CLI
+        run: |
+          python -B -m unittest discover -v
+          cd artifacts
+          for source in ../examples/*.cu; do
+            ftlc-cuda "$source" --ptx -o "$(basename "$source").ptx"
+          done

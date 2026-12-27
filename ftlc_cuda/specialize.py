@@ -5,6 +5,13 @@ import re
 from .ir import KernelBody
 
 
+def discover(kernels):
+    """Only consider a direct, uniform truth test of an integer or pointer argument."""
+    return [f"{kernel.name}.{p.name}" for kernel in kernels for p in kernel.inputs
+            if not p.builtin and p.kind in {"i32", "i64"}
+            and re.search(rf"\bif\s*\(\s*!?\s*{p.name}\s*\)", kernel.body)]
+
+
 def guards(kernels, requested):
     params = {f"{kernel.name}.{p.name}": (kernel.name, p)
               for kernel in kernels for p in kernel.inputs if not p.builtin}

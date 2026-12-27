@@ -20,7 +20,7 @@ SHUFFLES = {"__shfl_down_sync": "down", "__shfl_xor_sync": "bfly", "__shfl_sync"
 ATOMICS = {"atomicAdd": "add.u32", "atomicOr": "or.b32", "atomicMin": "min.u32"}
 
 
-def intrinsic(inst, dst, value):
+def intrinsic(inst, dst, value, scratch):
     name, _, first = inst.args[0].partition(" ")
     args = (first, *inst.args[1:])
 
@@ -32,7 +32,31 @@ def intrinsic(inst, dst, value):
     if not name.startswith("@"):
         raise ValueError(f"expected a direct call {inst}")
     name = name[1:]
-    if name in ("ftlc_min_f32", "ftlc_max_f32"):
+    if name == "ftlc_exp_f32":
+        x, = operands("f32", "f32")
+        yield f"mul.rn.f32 {dst}, {x}, {f32(math.log2(math.e))};"
+        yield f"ex2.approx.ftz.f32 {dst}, {dst};"
+    elif name in ("__half2float", "__bfloat162float"):
+        x, = operands("f32", "i32")
+        if name == "__half2float":
+            scratch["%packed"] = "b16"
+            yield f"cvt.u16.u32 %packed, {x};"
+            yield f"cvt.f32.f16 {dst}, %packed;"
+        else:
+            # The upper half of an FP32 bit pattern is its truncated BF16 value.
+            scratch["%expanded"] = "b32"
+            yield f"shl.b32 %expanded, {x}, 16;"
+            yield f"mov.b32 {dst}, %expanded;"
+    elif name in ("__float2half_rn", "__float2bfloat16_rn"):
+        x, = operands("i32", "f32")
+        fmt = "f16" if name == "__float2half_rn" else "bf16"
+        scratch["%packed"] = "b16"
+        yield f"cvt.rn.{fmt}.f32 %packed, {x};"
+        yield f"cvt.u32.u16 {dst}, %packed;"
+    elif name == "ftlc_barrier":
+        operands("i32", "i32")
+        yield "bar.sync 0;"
+    elif name in ("ftlc_min_f32", "ftlc_max_f32"):
         a, b = operands("f32", "f32", "f32")
         op = "min" if name == "ftlc_min_f32" else "max"
         yield f"{op}.f32 {dst}, {a}, {b};"

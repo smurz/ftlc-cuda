@@ -48,45 +48,72 @@ unreachable work. A uniform branch selects the general implementation
 whenever either argument is nonzero. The public ABI is unchanged. This
 costs extra instructions and code space, so measure it on your workload.
 
-## Current scope
+With `--auto-specialize`, the compiler looks for direct tests such as
+`if (bias)` and `if (!enabled)`. It versions each matching kernel once for
+all selected parameters being zero. This is opt-in. A guard can make a
+kernel slower, particularly on the nonzero path.
 
-* Device-only files containing one or more `__global__ void` functions,
-  optionally `extern "C"`. The generated PTX always exports unmangled names.
-  Only `<stdint.h>` and `<cuda_runtime.h>` include lines are recognized.
-* Named scalar and single-pointer arguments with 32/64-bit integer and
-  floating-point types. Arithmetic support depends on the IR instruction.
-  Thread, block and grid indices support x, y and z. The translator handles
-  a subset of basic blocks, loops, branches and parallel phi copies.
-* Full-warp float shuffles, ballots, integer bit operations and unsigned
-  32-bit atomic add, min and OR. Warp operations require all 32 lanes to
-  participate with the full mask. Never rely on implicit intrinsic overloads.
-* PTX 7.8 with `sm_86` and `sm_89` targets. There is no host launcher,
-  device linker, shared memory, block synchronization, user device functions,
-  aggregates, templates or general CUDA preprocessing support.
-* This is an early prototype. Unsupported constructs can fail during
-  adaptation, IR translation or assembly. It is possible for the host
-  frontend to accept code with different semantics from CUDA. Validate
-  results before deployment.
-
-## Checks
+For a single flat NVCC PTX entry use zero-based parameter indices. This
+path preserves NVCC's instructions on the generic path. It does not run
+the FTLC frontend.
 
 ```bash
-python3 -B -m unittest discover -v
-python3 -B tools/check_toolchain.py --out artifacts/check-01
+"$NVCC" -std=c++20 -arch=sm_89 --ptx examples/optional_bias.cu -o artifacts/affine.ptx
+ftlc-cuda --optimize-ptx artifacts/affine.ptx -arch=sm_89 \
+  --specialize-zero affine.2 --specialize-zero affine.4 -o artifacts/affine-guard.cubin
 ```
 
-Without `FTLC`, the unit suite skips the real compiler checks. With it, the
-tests also interpret a limited subset of the emitted PTX on the CPU for
-SAXPY, CSR sparse matrix-vector multiplication, transpose, grid-stride sums,
-a two-entry histogram, a warp reduction
-and optional bias. These fixtures use small exact values. They do not model
-GPU scheduling, memory ordering, performance or arbitrary floating-point
-inputs.
+## Current scope
 
-The second command requires FTLC, ptxas and nvcc. It builds each example
-for both architectures, writes individual compiler logs and CUBINs and
-records build times and output hashes in a fresh directory. Single build
-times are diagnostic only. No GPU execution or speedup is claimed.
+* Device-only `__global__ void` functions with unmangled exports. The
+  adapter recognizes include lines for stdint.h, cuda_runtime.h, cuda_fp16.h
+  and cuda_bf16.h. There is no general CUDA preprocessor or host compiler.
+* Named scalars and single pointers to supported 32/64-bit types. Thread,
+  block and grid indices support x, y and z. IR support covers basic
+  blocks, branches, loops and parallel phi copies.
+* Short file-scope `__device__` helpers that FTLC can inline, including
+  single-type templates. Flat records of 32-bit fields passed by pointer
+  are supported. See [record_math.cu](examples/record_math.cu).
+* Leading static `__shared__` arrays of float, int or unsigned with a
+  literal length. Use direct indexing and converged `__syncthreads()`
+  for block-local communication. No dynamic allocation, address escapes,
+  shared atomics or inter-thread communication through global memory.
+* Storage conversion between float and FP16/BF16 through the explicit
+  intrinsics in [conversions.cu](examples/conversions.cu). No native
+  half arithmetic, packed vectors or tensor core operations.
+* Full-warp float shuffles and ballots require all 32 lanes and a full
+  mask. Other operations include unsigned global atomic add, min and OR,
+  integer bit operations and approximate `__expf`.
+* PTX 7.8 for `sm_86`, `sm_89` and `sm_90`, PTX 8.7 for `sm_120`.
+  Assembly requires a toolkit supporting the selected target.
+* `--unroll N` controls straight-line read-only loops with an unsigned
+  unit increment and invariant upper bound. The default is 32.
+  Use 1 for the original loop. The compiler peels partial chunks and
+  preserves the order of the floating-point operations. The best width
+  depends on the workload and GPU.
+* `--fallback-nvcc` lets NVCC handle rejected CUDA syntax or unsupported
+  IR. The route is printed to stderr. It never masks a failed compiler
+  checksum or assembler error and cannot bypass explicit guards.
+  The fallback uses NVCC's default arithmetic flags and symbol naming.
+
+The host frontend can accept source with different semantics from CUDA.
+Check every new kernel before deployment. The experimental PTX parser
+supports flat entries with direct scalar parameter loads and simple
+branches. It rejects unsupported signatures and nested scopes.
+
+## Checks and measurements
+
+```bash
+python3 -m pip install '.[bench]'
+python3 -B -m unittest discover -v
+python3 -B tools/check_toolchain.py --out artifacts/check-01 --arch sm_89
+```
+
+Set `FTLC` for real frontend checks. NumPy 2 or later is required for
+benchmark tests. The compiler itself uses only the standard library.
+The CPU interpreter covers selected kernels and every remainder for the
+CSR loop. See [the benchmark protocol](docs/benchmarks.md) for independent
+GPU checks, compilation and execution timing, and measured limits.
 
 ## License
 

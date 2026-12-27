@@ -11,7 +11,10 @@ import tempfile
 from time import perf_counter
 
 from .backend import ARCHITECTURES, translate
+from .loops import DEFAULT_UNROLL, UNROLL_WIDTHS
+from .nvptx import guarded_ptx
 from .source import adapt, parse
+from .specialize import discover
 
 # The text IR is tied to this Linux x86-64 release, including its spelling of memory operations.
 FTLC_SHA256 = "35bc9b7788f7ef1c1d06a6cd2fb5c19b9ebf605885cfb7be2b5abb9445e9a61c"
@@ -49,21 +52,53 @@ def publish(output, data):
         path.unlink(missing_ok=True)
 
 
+def fallback(args, work, reason):
+    if not args.fallback_nvcc or args.specialize_zero or args.auto_specialize or args.optimize_ptx:
+        raise reason
+    print(f"ftlc-cuda: falling back to NVCC ({reason})", file=sys.stderr)
+    path = work / ("fallback.ptx" if args.ptx else "fallback.cubin")
+    cmd = [executable(args.nvcc), "-std=c++20", "-O3", "--ptx" if args.ptx else "--cubin",
+           f"-arch={args.arch}", str(args.source.resolve()), "-o", str(path)]
+    subprocess.run(cmd, check=True)
+    data = path.read_bytes()
+    if not data or (not args.ptx and not data.startswith(b"\x7fELF")):
+        raise ValueError("invalid NVCC output")
+    publish(args.output, data)
+
+
 def compile_file(args):
     if args.source.resolve() == args.output.resolve():
         raise ValueError("output would overwrite the source")
     if args.keep:
         args.keep.mkdir(parents=True, exist_ok=False)
     start = perf_counter()
-    kernels = parse(args.source.read_text(encoding="utf-8-sig"))
+    source = args.source.read_text(encoding="utf-8-sig")
+    if args.auto_specialize and (args.specialize_zero or args.optimize_ptx):
+        raise ValueError("automatic guards require CUDA input and no explicit guards")
     with tempfile.TemporaryDirectory(prefix="ftlc-cuda-") as temp:
         work = Path(temp)
-        ir = frontend(kernels, args.ftlc, work)
-        front = perf_counter()
-        if args.keep:
-            shutil.copyfile(work / "device.cpp", args.keep / "device.cpp")
-            (args.keep / "device.ir").write_text(ir, encoding="utf-8")
-        ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, args.specialize_zero).encode("ascii")
+        if args.optimize_ptx:
+            front = perf_counter()
+            names = "PTX input"
+            ptx = guarded_ptx(source, args.arch, args.specialize_zero).encode("ascii")
+        else:
+            try:
+                kernels = parse(source)
+            except ValueError as exc:
+                return fallback(args, work, exc)
+            names = ", ".join(k.name for k in kernels)
+            ir = frontend(kernels, args.ftlc, work)
+            front = perf_counter()
+            if args.keep:
+                shutil.copyfile(work / "device.cpp", args.keep / "device.cpp")
+                (args.keep / "device.ir").write_text(ir, encoding="utf-8")
+            guards = discover(kernels) if args.auto_specialize else args.specialize_zero
+            if args.verbose and guards:
+                print("guarded parameters", ", ".join(guards), file=sys.stderr)
+            try:
+                ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, guards, args.unroll).encode("ascii")
+            except ValueError as exc:
+                return fallback(args, work, exc)
         translated = perf_counter()
         if args.keep:
             (args.keep / "device.ptx").write_bytes(ptx)
@@ -83,7 +118,7 @@ def compile_file(args):
         assembled = perf_counter()
         publish(args.output, result)
     if args.verbose:
-        print("entries", ", ".join(k.name for k in kernels), file=sys.stderr)
+        print("entries", names, file=sys.stderr)
         print(f"frontend {front-start:.4f}s, PTX {translated-front:.4f}s, "
               f"assembly {assembled-translated:.4f}s", file=sys.stderr)
 
@@ -95,9 +130,15 @@ def main(argv=None):
     parser.add_argument("-arch", "--arch", choices=ARCHITECTURES, default="sm_89")
     parser.add_argument("-O3", action="store_true", help="FTLC optimization level (default and only level)")
     parser.add_argument("--ptx", action="store_true", help="emit PTX without invoking ptxas")
+    parser.add_argument("--unroll", type=int, choices=UNROLL_WIDTHS, default=DEFAULT_UNROLL,
+                        help="maximum width for simple read-only counted loops (1 disables)")
     parser.add_argument("--no-ptx-opt", action="store_true", help="skip backend peephole optimizations")
     parser.add_argument("--specialize-zero", action="append", default=[], metavar="ENTRY.ARG",
                         help="guard a zero integer or null pointer fast path, repeatable")
+    parser.add_argument("--auto-specialize", action="store_true", help="guard simple if(arg) tests")
+    parser.add_argument("--optimize-ptx", action="store_true", help="version flat NVCC PTX by ENTRY.index")
+    parser.add_argument("--fallback-nvcc", action="store_true", help="try NVCC on unsupported CUDA syntax or IR")
+    parser.add_argument("--nvcc", default=os.environ.get("NVCC", "nvcc"))
     parser.add_argument("--keep", type=Path, metavar="NEW_DIR", help="save adapted source, IR and PTX")
     parser.add_argument("--ftlc", default=os.environ.get("FTLC", "ftlc"))
     parser.add_argument("--ptxas", default=os.environ.get("PTXAS", "ptxas"))

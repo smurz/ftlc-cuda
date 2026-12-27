@@ -65,6 +65,7 @@ class KernelBody:
         self.scratch = {}
         self.blocks = blocks
         self.kinds = {}
+        self.shared = {}
         self.moves = defaultdict(list)
         self.predecessors = defaultdict(set)
         for label, block in blocks.items():
@@ -138,10 +139,23 @@ class KernelBody:
             param = self.inputs[int(match[1])]
             if param.kind != ty:
                 raise ValueError(f"wrong parameter type {inst}")
-            if param.builtin:
+            if param.shared_bytes:
+                self.shared[inst.result] = "f32" if "float" in param.declaration.split() else "i32"
+                yield f"mov.u64 {dst}, {param.symbol};"
+            elif param.builtin:
                 yield f"mov.u32 {dst}, %{param.builtin};"
             else:
                 yield f"ld.param.{self.types[ty]} {dst}, [{param.symbol}];"
+        elif op == "Syscall" and len(args) in (2, 3) and args[0] == "0" and args[1] in self.shared:
+            # Only volatile accesses to a proven tile address are accepted here.
+            kind = self.shared[args[1]]
+            addr = self.value(args[1], "i64")
+            if len(args) == 2 and ty == kind:
+                yield f"ld.shared.{self.types[kind]} {dst}, [{addr}];"
+            elif len(args) == 3 and ty == "i64":
+                yield f"st.shared.{self.types[kind]} [{addr}], {self.value(args[2], kind)};"
+            else:
+                raise ValueError(f"unsupported shared access {inst}")
         elif op in self.loads:
             addr, = args
             width = self.loads[op]
@@ -162,6 +176,9 @@ class KernelBody:
             if promote:
                 self.scratch[load_dst] = "f32"
                 yield f"cvt.f64.f32 {dst}, {load_dst};"
+        elif op == "Store.i16":
+            address, val = args
+            yield f"st.global.u16 [{self.value(address, 'i64')}], {self.value(val, 'i32')};"
         elif op in {"Store.f32", "Store.f64", "Store.i32", "Store.i64"}:
             address, val = args
             kind = op.split(".")[1]
@@ -181,6 +198,11 @@ class KernelBody:
             yield f"cvt.rn.f32.f64 {dst}, {self.value(args[0], 'f64')};"
         elif op in self.arithmetic or op in {"Add", "Sub", "Mul", "And", "Or", "Xor", "Shl", "Shr", "UDiv", "URem"}:
             left, right = args
+            shared = [self.shared[a] for a in args if a in self.shared]
+            if shared:
+                if op != "Add" or ty != "i64" or len(shared) != 1:
+                    raise ValueError(f"unsupported shared address operation {inst}")
+                self.shared[inst.result] = shared[0]
             width = self.types[ty]
             if op in self.arithmetic and ty in ("f32", "f64"):
                 opcode = self.arithmetic[op].replace("f32", ty)
@@ -191,6 +213,8 @@ class KernelBody:
                 raise ValueError(f"bad arithmetic type {inst}")
             rhs = self.value(right, "i32" if op in {"Shl", "Shr"} else ty)
             yield f"{opcode} {dst}, {self.value(left, ty)}, {rhs};"
+        elif op == "FNeg" and ty in {"f32", "f64"}:
+            yield f"neg.{ty} {dst}, {self.value(args[0], ty)};"
         elif op == "FAbs" and ty == "f32":
             value, = args
             yield f"abs.f32 {dst}, {self.value(value, ty)};"
@@ -210,7 +234,7 @@ class KernelBody:
         elif op == "Call":
             if not inst.result:
                 raise ValueError(f"unsupported void call {inst}")
-            yield from intrinsic(inst, dst, self.value)
+            yield from intrinsic(inst, dst, self.value, self.scratch)
         elif op == "CondBr":
             condition, yes, no = args
             yield f"setp.ne.u32 %cond, {self.value(condition, 'i32')}, 0;"

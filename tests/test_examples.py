@@ -8,6 +8,7 @@ import unittest
 
 from ftlc_cuda.backend import translate
 from ftlc_cuda.cli import frontend
+from ftlc_cuda.loops import UNROLL_WIDTHS
 from ftlc_cuda.source import parse
 from .ptx_model import launch
 
@@ -77,6 +78,28 @@ class Examples(unittest.TestCase):
             y = [None] * len(expected)
             launch(ptx, "csr_spmv", [offsets, cols, values, x, y, len(y)], (1, 1), (THREADS, 1))
             self.assertEqual(y, expected)
+
+    def test_loop_remainders(self):
+        # All remainders at the largest width, plus an exact full chunk and empty rows.
+        width = max(UNROLL_WIDTHS)
+        sizes = [0, *range(width, 2 * width), 2 * width, 0]
+        offsets = [0]
+        for size in sizes:
+            offsets.append(offsets[-1] + size)
+        columns = [i % width for i in range(offsets[-1])]
+        values = [float((i % 5) - 2) for i in range(offsets[-1])]
+        vector = list(range(width))
+        expected = [sum(values[i] * vector[columns[i]] for i in range(a, b))
+                    for a, b in zip(offsets, offsets[1:])]
+        kernels = parse((ROOT / "examples/csr_spmv.cu").read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            ir = frontend(kernels, os.environ["FTLC"], Path(temp))
+        for factor in UNROLL_WIDTHS:
+            ptx = translate(ir, kernels, "sm_89", unroll=factor)
+            self.assertEqual("%remaining" in ptx, factor > 1)
+            out = [None] * len(sizes)
+            launch(ptx, "csr_spmv", [offsets, columns, values, vector, out, len(out)], (2, 1), (THREADS, 1))
+            self.assertEqual(out, expected, factor)
 
     def test_versioning(self):
         for keys in ((), ("affine.bias", "affine.clamp")):

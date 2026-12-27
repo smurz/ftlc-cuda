@@ -1,0 +1,83 @@
+# Comparing FTLC and NVCC
+
+Use the source checkout. Install the package with `python3 -m pip install '.[bench]'`.
+Set FTLC, PTXAS and NVCC as in the [README](../README.md). Use complete
+CUDA headers including CCCL for the storage conversion examples. Run
+compilation on Linux or WSL. The benchmark runner uses the CUDA driver
+directly on Windows or Linux. On Windows with WSL, use the same checkout
+and install NumPy 2 or later in the Windows Python environment.
+
+## Compile without a GPU
+
+```bash
+python3 -B tools/check_toolchain.py --out artifacts/build01 --arch sm_89 --nvcc-guard
+python3 -B tools/verify_build.py artifacts/build01 --arch sm_89 --nvcc-guard
+python3 -B tools/time_compile.py --out artifacts/timing01 --arch sm_89 --pairs 6
+```
+
+Omit `--arch` in the first command to assemble every target. Each build
+directory must be new. The tool saves commands, compiler diagnostics, source
+and binary digests and one build duration per image. Use `--unroll 1` to
+disable loop expansion, or `--sources csr_spmv` for a single module.
+
+The second command runs complete compiler CLI processes in a local temporary
+directory. It warms up each file, then changes file order and alternates
+compiler order in successive passes. It times source to CUBIN, including
+process startup, input verification, frontend, PTX generation and assembly.
+A changed binary on a repeated invocation aborts the measurement. The
+reported total is the median of paired sums over the source files.
+Use `--no-fmad` for the separate NVCC configuration without contraction.
+
+## Verify before timing
+
+Use an idle GPU reserved for the entire run. The runner selects the first
+visible device. It does not reserve a GPU, inspect other queues or police
+contention. Apply the host's scheduling and monitoring rules. Discard
+contested runs. Never append to or overwrite a previous run.
+
+```bash
+python -B -m benchmarks.run --gpu --build artifacts/build01 --sizes edge --reference stock --check-only --batch 8 --output artifacts/check01.jsonl
+python -B -m benchmarks.report artifacts/check01.jsonl
+python -B -m benchmarks.run --gpu --build artifacts/build01 --reference stock --output artifacts/stock01.jsonl
+python -B -m benchmarks.report artifacts/stock01.jsonl
+python -B -m benchmarks.run --gpu --build artifacts/build01 --reference nvcc --output artifacts/strict01.jsonl
+python -B -m benchmarks.report artifacts/strict01.jsonl
+```
+
+Use `--reference stock --nvcc-guard --cases affine_b0c0 affine_b0c1 affine_b1c0 affine_b1c1`
+to compare versioned NVCC PTX to the unmodified NVCC entry.
+The ordinary third arm for these cases compares guarded FTLC to plain FTLC.
+
+Each size has 30 distinct kernel entries. Three additional affine cases
+cover all combinations of a null or non-null bias and a disabled or enabled
+clamp. The base vector lengths are 1025, 65537 and 4194317. Matrix sides
+are 17, 65 and 193. The CSR rows include empty rows and lengths 127, 128,
+129, 255, 256 and 257. These mixed inputs cannot isolate a latency step
+at one row length.
+
+* Every arm uses the same device addresses, launch geometry and inputs.
+  Before each launch or batch the runner restores the output buffer.
+  The runner checks a direct launch, a warm CUDA Graph and the final
+  timed batch for each arm. It checks immutable inputs and 256 guard
+  bytes on both sides of every buffer at these points. This does not
+  detect every invalid read or replace a memory sanitizer.
+* Reference results come from independent CPU computations. Inputs use
+  small binary fractions for exact checks, with additional rounding ties
+  for FP16 and BF16. Softmax uses a double-precision oracle, relative
+  tolerance 2e-6 and zero absolute tolerance for probabilities and row
+  sums. Nonfinite results fail. This corpus does not cover arbitrary
+  IEEE exceptional values or nondeterministic floating-point atomics.
+* GPU events bracket a replay of 64 launches by default. Times include
+  graph dispatch amortized across the batch. Transfers, graph construction,
+  compilation, module loading and correctness checks are outside the
+  events. This measures warm repeated execution with cache reuse.
+* Use a multiple of six pairs. Two-arm order alternates. Three arms use
+  all six permutations. The reader reports median per-launch microseconds,
+  median paired reference time divided by FTLC time, median absolute
+  deviation of the ratios, win count and even/odd pair medians. Ratios
+  above one favor FTLC. Guard effects are separate. Equal-weight geometric
+  means give affine one vote per size across its four cases.
+* An incomplete, failed, zero-duration or malformed series is rejected.
+  A sibling STOP marker invalidates the entire series. A fresh seed can
+  be supplied with `--seed`. Keep raw JSONL, build logs and monitoring
+  records together outside version control.

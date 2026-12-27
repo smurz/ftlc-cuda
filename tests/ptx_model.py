@@ -77,8 +77,8 @@ def lane(code, labels, regs, params, memory):
             regs[dst] = read(values[0] if read(values[2]) else values[1])
         elif op.startswith(("mov.", "cvt.")):
             regs[dst] = read(values[0])
-        elif op.startswith(("add.", "mul.", "max.", "and.", "shl.", "shr.")):
-            func = {"add": operator.add, "mul": operator.mul, "max": max, "and": operator.and_,
+        elif op.startswith(("sub.", "add.", "mul.", "max.", "and.", "shl.", "shr.")):
+            func = {"sub": operator.sub, "add": operator.add, "mul": operator.mul, "max": max, "and": operator.and_,
                     "shl": operator.lshift, "shr": operator.rshift}[op.split(".")[0]]
             result = func(*map(read, values))
             regs[dst] = f32(result) if op.endswith(".f32") else result
