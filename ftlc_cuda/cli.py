@@ -1,7 +1,6 @@
 """Compile device-only CUDA source through FTLC text IR and optionally NVIDIA ptxas."""
 
 import argparse
-from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
@@ -10,11 +9,10 @@ import sys
 import tempfile
 from time import perf_counter
 
-from .backend import ARCHITECTURES, translate
-from .loops import DEFAULT_UNROLL, UNROLL_WIDTHS
-from .nvptx import guarded_ptx
+from . import ARCHITECTURES
+from .bootstrap import stage
+from .loops import UNROLL_WIDTHS
 from .source import adapt, parse
-from .specialize import discover
 
 # The text IR is tied to this Linux x86-64 release, including its spelling of memory operations.
 FTLC_SHA256 = "35bc9b7788f7ef1c1d06a6cd2fb5c19b9ebf605885cfb7be2b5abb9445e9a61c"
@@ -27,12 +25,19 @@ def executable(name):
     return Path(path).resolve()
 
 
-def verified_compiler(ftlc, work):
+def verified_compiler(ftlc, work, prepared=None):
     # Validate the exact bytes we execute. A copied compiler also works with read-only WSL mounts.
-    compiler = work / "ftlc"
-    path = Path(ftlc)
-    shutil.copyfile(path if path.is_file() else executable(ftlc), compiler)
-    if sha256(compiler.read_bytes()).hexdigest() != FTLC_SHA256:
+    if prepared is not None and prepared.source == ftlc:
+        prepared.join()
+        if prepared.error:
+            raise prepared.error
+        compiler = Path(prepared.path)
+        digest = prepared.digest
+    else:
+        compiler = work / "ftlc"
+        path = Path(ftlc)
+        digest = stage(path if path.is_file() else executable(ftlc), compiler)
+    if digest != FTLC_SHA256:
         raise ValueError("expected the FTLC 0.4.26 Linux x64 release")
     compiler.chmod(0o500)
     return compiler
@@ -44,8 +49,14 @@ def frontend(kernels, ftlc, work):
 
 def emit_ir(kernels, compiler, work):
     (work / "device.cpp").write_text(adapt(kernels), encoding="utf-8")
-    return subprocess.check_output([compiler, "--emit-ir", "-O3", "-std=c++20", "device.cpp"],
-                                   cwd=work, text=True)
+    command = [compiler, "--emit-ir", "-O3", "-std=c++20", "device.cpp"]
+    with subprocess.Popen(command, cwd=work, stdout=subprocess.PIPE, text=True) as proc:
+        # Initialize lowering while the frontend parses the first translation unit.
+        from . import backend
+        ir, _ = proc.communicate()
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, command, output=ir)
+        return ir
 
 
 def publish(output, data):
@@ -88,6 +99,7 @@ def compile_file(args, compiler=None):
     with tempfile.TemporaryDirectory(prefix="ftlc-cuda-") as temp:
         work = Path(temp)
         if args.optimize_ptx:
+            from .nvptx import guarded_ptx
             front = perf_counter()
             names = "PTX input"
             ptx = guarded_ptx(source, args.arch, args.specialize_zero).encode("ascii")
@@ -97,11 +109,15 @@ def compile_file(args, compiler=None):
             except ValueError as exc:
                 return fallback(args, work, exc)
             names = ", ".join(k.name for k in kernels)
-            ir = emit_ir(kernels, compiler or verified_compiler(args.ftlc, work), work)
+            if compiler is None:
+                compiler = verified_compiler(args.ftlc, work, args.prepared)
+            ir = emit_ir(kernels, compiler, work)
             front = perf_counter()
             if args.keep:
                 shutil.copyfile(work / "device.cpp", args.keep / "device.cpp")
                 (args.keep / "device.ir").write_text(ir, encoding="utf-8")
+            from .backend import translate
+            from .specialize import discover
             guards = discover(kernels) if args.auto_specialize else args.specialize_zero
             if args.verbose and guards:
                 print("guarded parameters", ", ".join(guards), file=sys.stderr)
@@ -153,7 +169,7 @@ def compile_batch(args):
     with tempfile.TemporaryDirectory(dir=args.output.parent) as stage, tempfile.TemporaryDirectory() as temp:
         result = Path(stage) / "outputs"
         result.mkdir()
-        compiler = verified_compiler(args.ftlc, Path(temp))
+        compiler = verified_compiler(args.ftlc, Path(temp), args.prepared)
         for source, name in zip(args.sources, outputs, strict=True):
             if args.verbose:
                 print("compiling", source, file=sys.stderr)
@@ -168,16 +184,42 @@ def compile_batch(args):
         result.rename(args.output)
 
 
-def main(argv=None):
+def compile_stream(args):
+    """Process one JSON request at a time in a caller-owned build process."""
+    import json
+
+    if args.sources or args.output or args.batch or args.keep or args.optimize_ptx:
+        raise ValueError("--worker reads CUDA input and output paths from stdin")
+    failed = False
+    with tempfile.TemporaryDirectory() as temp:
+        compiler = verified_compiler(args.ftlc, Path(temp), args.prepared)
+        for line in sys.stdin:
+            try:
+                pair = json.loads(line)
+                if not (isinstance(pair, list) and len(pair) == 2
+                        and all(isinstance(path, str) and path for path in pair)):
+                    raise ValueError("expected [source, output] paths")
+                args.source, args.output = map(Path, pair)
+                compile_file(args, compiler)
+                reply = {"ok": True}
+            except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+                reply = {"ok": False, "error": str(exc)}
+                failed = True
+            print(json.dumps(reply), flush=True)
+    return int(failed)
+
+
+def main(argv=None, prepared=None):
     parser = argparse.ArgumentParser(prog="ftlc-cuda", description=__doc__)
-    parser.add_argument("sources", type=Path, nargs="+", metavar="source")
+    parser.add_argument("sources", type=Path, nargs="*", metavar="source")
+    parser.add_argument("--worker", action="store_true", help="accept one JSON path pair per line on stdin")
     parser.add_argument("--batch", action="store_true", help="compile sources into a new output directory")
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("-arch", "--arch", choices=ARCHITECTURES, default="sm_89")
     parser.add_argument("-O3", action="store_true", help="FTLC optimization level (default and only level)")
     parser.add_argument("--ptx", action="store_true", help="emit PTX without invoking ptxas")
-    parser.add_argument("--unroll", type=int, choices=UNROLL_WIDTHS, default=DEFAULT_UNROLL,
-                        help="maximum width for simple read-only counted loops (1 disables)")
+    parser.add_argument("--unroll", type=int, choices=UNROLL_WIDTHS,
+                        help="override automatic counted-loop width (1 disables)")
     parser.add_argument("--cooperative", action="store_true",
                         help="allow independent output scheduling, privatized atomics and FP reassociation")
     parser.add_argument("--no-ptx-opt", action="store_true", help="skip backend peephole optimizations")
@@ -193,6 +235,11 @@ def main(argv=None):
     parser.add_argument("-v", "--verbose", action="store_true")
     try:
         args = parser.parse_intermixed_args(argv)
+        args.prepared = prepared
+        if args.worker:
+            return compile_stream(args)
+        if not args.sources or not args.output:
+            raise ValueError("expected CUDA input and an output path")
         if args.batch:
             compile_batch(args)
         elif len(args.sources) == 1:

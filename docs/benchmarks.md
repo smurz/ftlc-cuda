@@ -32,7 +32,7 @@ Use `--no-fmad` for the separate NVCC configuration without contraction.
 
 ```bash
 python3 -B tools/check_toolchain.py --out artifacts/cubins05 --arch sm_89 --cooperative --nvcc-guard
-python3 -B tools/verify_build.py artifacts/cubins05 --arch sm_89 --nvcc-guard
+python3 -B tools/verify_build.py artifacts/cubins05 --arch sm_89 --nvcc-guard --cooperative
 python3 -B tools/time_compile.py --batch --cooperative --arch sm_89 --pairs 6 --out artifacts/times05
 python3 -B tools/verify_timing.py artifacts/times05 --build artifacts/cubins05
 ```
@@ -52,8 +52,11 @@ process exit. The harness verifies every output against the corresponding
 per-file hash after stopping the clock.
 
 The score is the median of the six paired wall-time ratios (NVCC / FTLC).
-The 0.5 target is at least 5x. The verifier recomputes the score from the
-raw observations, checks the order and flags, and compares all FTLC images
+Version 0.5 used a 5x batch threshold. This branch requires at least 7x
+for a batch and 3x for separate invocations. For the latter, omit `--batch`
+and use a fresh directory in both timing commands. A missed target causes
+`verify_timing.py` to exit nonzero after reporting the score. The verifier
+checks the order and flags and compares all FTLC images
 to the build used for the GPU tests. The NVCC runtime reference uses its
 stock device flags with resource reporting. Its files are verified separately.
 A batch score describes a complete build of the corpus. Use the single-file
@@ -66,8 +69,12 @@ Add `--cooperative` to both `tools/check_toolchain.py` and
 Keep the same NVCC flags. Start a new output directory for this build.
 The generated entry includes the ordinary scalar lowering and guards for
 unsupported dimensions. Inspect the entry count in each FTLC build log.
-See [the 0.5 evaluation](optimization-05.md) for the exact flags,
-input restrictions and two-run confirmation procedure.
+See [the 0.6 evaluation](optimization-06.md) for flags, restrictions
+and the two-run protocol. Each original-suite run must achieve a 1.30x
+geometric mean and a 1.05x median across cases. `--suite distances`
+selects four additional row reductions. Its results are always separate
+and the confirmation tool rejects it. Use the v0.5.0 checkout to
+reproduce the [previous release](optimization-05.md).
 
 ## Verify before timing
 

@@ -3,7 +3,10 @@
 from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 from io import StringIO
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -49,6 +52,59 @@ class BatchTests(unittest.TestCase):
         sentinel.write_bytes(b"existing")
         self.reject("must be new", "x.cu")
         self.assertEqual(sentinel.read_bytes(), b"existing")
+
+    def test_worker_errors_and_no_partial_publish(self):
+        dest = self.root / "kept"
+        dest.write_bytes(b"sentinel")
+        errors = StringIO()
+        commands = [json.dumps([str(self.root / "missing"), str(dest)]), '["bad"]']
+        with patch.object(cli, "FTLC_SHA256", sha256(self.compiler.read_bytes()).hexdigest()), \
+                patch("sys.stdin", StringIO("\n".join(commands))), redirect_stdout(errors):
+            self.assertEqual(cli.main(["--worker", "--ftlc", str(self.compiler)]), 1)
+        self.assertEqual([json.loads(line)["ok"] for line in errors.getvalue().splitlines()], [False, False])
+        self.assertEqual(dest.read_bytes(), b"sentinel")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux sendfile path")
+    def test_copy_after_partial_transfer(self):
+        sendfile = os.sendfile
+
+        def interrupted(dst, src, offset, size):
+            if os.lseek(src, 0, os.SEEK_CUR):
+                raise OSError("copy stopped")
+            return sendfile(dst, src, offset, 1)
+
+        with patch("os.sendfile", side_effect=interrupted):
+            copied = cli.stage(self.compiler, self.output)
+        self.assertEqual(copied, sha256(self.compiler.read_bytes()).hexdigest())
+        self.assertEqual(self.output.read_bytes(), self.compiler.read_bytes())
+
+    def test_bad_environment_tool(self):
+        env = dict(os.environ, FTLC=str(self.compiler))
+        for data in (b"invalid", b""):
+            self.compiler.write_bytes(data)
+            proc = subprocess.run([sys.executable, "-B", "-m", "ftlc_cuda", str(EXAMPLES / "saxpy.cu"),
+                                   "--ptx", "-o", str(self.output)], env=env, text=True, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("expected the FTLC", proc.stderr)
+            self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.environ.get("FTLC"), "requires the pinned frontend")
+    def test_worker_rereads_source(self):
+        source = self.root / "edit.cu"
+        result = self.root / "edit.ptx"
+        reply = StringIO()
+
+        def changes():
+            for example in ("saxpy", "histogram"):
+                source.write_bytes((EXAMPLES / (example + ".cu")).read_bytes())
+                yield json.dumps([str(source), str(result)])
+                self.assertIn(".entry " + example + "(", result.read_text())
+
+        with patch.object(cli, "verified_compiler", wraps=cli.verified_compiler) as verify:
+            with patch("sys.stdin", changes()), redirect_stdout(reply):
+                self.assertEqual(cli.main(["--worker", "--ptx"]), 0)
+            self.assertEqual(verify.call_count, 1)
+        self.assertEqual([json.loads(line)["ok"] for line in reply.getvalue().splitlines()], [True, True])
 
     def test_check_before_fallback(self):
         self.reject("expected the FTLC", "--fallback-nvcc", "x.cu")

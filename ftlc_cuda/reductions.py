@@ -92,14 +92,25 @@ def stream_chunk(depth, tail):
 
 
 def row_norm():
-    yield from dense_row(True)
+    yield from dense_row("norm")
 
 
 def row_max():
-    yield from dense_row(False)
+    yield from dense_row("max")
 
 
-def prefetched_row(square, neutral, op):
+def transform(operation, value, peer):
+    if operation == "distance":
+        yield f"sub.rn.f32 {value}, {value}, {peer};"
+    if operation in ("norm", "distance"):
+        yield f"mul.rn.f32 {value}, {value}, {value};"
+    elif operation == "dot":
+        yield f"mul.rn.f32 {value}, {value}, {peer};"
+    elif operation in ("abs_sum", "abs_max"):
+        yield f"abs.f32 {value}, {value};"
+
+
+def prefetched_row(operation, neutral, op):
     # Medium grids favor one row per thread. Overlap reads, then reduce as a tree.
     yield f"""
         setp.lt.u32 %p_short, %u_width, {WARP};
@@ -111,6 +122,7 @@ def prefetched_row(square, neutral, op):
         @%p_exit ret;
         mul.lo.u32 %u_base, %u_row, %u_width;
     """
+    paired = operation in ("dot", "distance")
     for i in range(PREFETCH_WIDTH):
         guard = ""
         if i >= WARP:
@@ -120,9 +132,13 @@ def prefetched_row(square, neutral, op):
         yield f"add.u32 %u_k, %u_base, {i};"
         yield "mad.wide.u32 %a_in, %u_k, 4, %a_src;"
         yield f"{guard}ld.global.f32 %f_v{i}, [%a_in];"
-    if square:
-        for i in range(PREFETCH_WIDTH):
-            yield f"mul.rn.f32 %f_v{i}, %f_v{i}, %f_v{i};"
+        if paired:
+            if guard:
+                yield f"mov.f32 %f_y{i}, {neutral};"
+            yield "mad.wide.u32 %a_rhs, %u_k, 4, %a_vec;"
+            yield f"{guard}ld.global.f32 %f_y{i}, [%a_rhs];"
+    for i in range(PREFETCH_WIDTH):
+        yield from transform(operation, f"%f_v{i}", f"%f_y{i}")
     step = 1
     while step < PREFETCH_WIDTH:
         for i in range(0, PREFETCH_WIDTH - step, step * 2):
@@ -135,18 +151,39 @@ def prefetched_row(square, neutral, op):
     """
 
 
-def dense_row(square):
-    neutral = f32("0") if square else f32("-inf")
-    op = "add.rn.f32" if square else "max.f32"
+def row_l1():
+    yield from dense_row("abs_sum")
+
+
+def row_max_abs():
+    yield from dense_row("abs_max")
+
+
+def row_dot():
+    yield from dense_row("dot")
+
+
+def row_distance2():
+    yield from dense_row("distance")
+
+
+def dense_row(operation):
+    neutral = f32("-inf") if operation == "max" else f32("0")
+    op = "max.f32" if operation in ("max", "abs_max") else "add.rn.f32"
     yield f"""
         shr.u32 %u_groups, %u_threads, {DENSE_GROUP.bit_length()-1};
         setp.gt.u32 %p_multi, %u_rows, %u_groups;
         setp.lt.and.u32 %p_bad, %u_rows, {MIN_DENSE_ROWS}, %p_multi;
         @!%p_bad bra.uni grouped_row;
     """
-    yield from prefetched_row(square, neutral, op)
+    yield from prefetched_row(operation, neutral, op)
+    yield "grouped_row:"
+    yield from grouped(operation, neutral, op)
+
+
+def grouped(operation, neutral, op):
+    paired = operation in ("dot", "distance")
     yield f"""
-    grouped_row:
         setp.gt.u32 %p_bad, %u_width, {DENSE_LIMIT};
         @%p_bad bra.uni ftlc_scalar;
         setp.eq.u32 %p_bad, %u_width, 0;
@@ -163,9 +200,14 @@ def dense_row(square):
         mov.f32 %f_x{i}, {neutral};
         @%p_live{i} ld.global.f32 %f_x{i}, [%a_in{i}];
         """
+        if paired:
+            yield f"""
+            mad.wide.u32 %a_rhs{i}, %u_idx{i}, 4, %a_vec;
+            mov.f32 %f_y{i}, {neutral};
+            @%p_live{i} ld.global.f32 %f_y{i}, [%a_rhs{i}];
+            """
     for i in range(DENSE_LIMIT // DENSE_GROUP):
-        if square:
-            yield f"mul.rn.f32 %f_x{i}, %f_x{i}, %f_x{i};"
+        yield from transform(operation, f"%f_x{i}", f"%f_y{i}")
         yield f"{op} %f_total, %f_total, %f_x{i};"
     yield from reduce_warp(op, "%f_total", DENSE_GROUP)
     yield """

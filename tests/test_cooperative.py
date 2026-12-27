@@ -165,7 +165,8 @@ class Cooperative(unittest.TestCase):
 
     def test_new_schedules_and_original_fallback(self):
         expected = {
-            "matrix": {"matvec": "matvec"},
+            "matrix": {"matvec": "matvec", "matmul": "matmul"},
+            "extra/distances": {k: k for k in ("row_dot", "row_distance2", "row_l1", "row_max_abs")},
             "rows": {"row_max": "row_max", "row_norm2": "row_norm"},
             "block_reverse": {"block_reverse": "reverse_tile"},
             "grid_stride": {"partial_sums": "strided_sum"},
@@ -196,7 +197,8 @@ class Cooperative(unittest.TestCase):
                     ("block_reverse", "255 - threadIdx.x", "threadIdx.x", set()),
                     ("rows", "sum += v * v", "sum += v", {"row_max"}),
                     ("rows", "fmaxf", "fminf", {"row_norm2"}),
-                    ("matrix", "x[k]", "x[row]", set()))
+                    ("matrix", "x[k]", "x[row]", {"matmul"}),
+                    ("matrix", "b[k * n + col]", "b[col * n + k]", {"matvec"}))
         for name, old, new, expected in variants:
             text = (ROOT / (name + ".cu")).read_text()
             self.assertIn(old, text)
@@ -205,8 +207,46 @@ class Cooperative(unittest.TestCase):
             translate(compile_ir(kernels), kernels, "sm_89", cooperative=True, schedules=chosen)
             self.assertEqual(set(chosen), expected)
 
+    def test_pair_cleanup_keeps_a_scalar_back_edge(self):
+        kernels = tuple(parse((ROOT / "matrix.cu").read_text()))
+        ir = compile_ir(kernels)
+        plain = translate(ir, kernels, "sm_89", unroll=32)
+        for kernel in kernels:
+            body = plain.split(".entry " + kernel.name + "(")[1].split("}")[0]
+            # Only the paired main loop gets a binary peel.
+            self.assertEqual(body.count("sub.u32 %remaining,"), 1)
+            self.assertIn("shr.u32 %remaining, %remaining, 1;", body)
+
+    def test_automatic_width_and_explicit_override(self):
+        for name in ("rows", "softmax", "matrix", "csr_spmv", "extra/distances"):
+            kernels = tuple(parse((ROOT / (name + ".cu")).read_text()))
+            ir = compile_ir(kernels)
+            for arch in ("sm_89", "sm_86"):
+                auto = translate(ir, kernels, arch, cooperative=True, unroll=None)
+                width = 4 if arch == "sm_89" and name != "matrix" else 32
+                self.assertEqual(auto, translate(ir, kernels, arch, cooperative=True, unroll=width))
+                plain = translate(ir, kernels, arch, unroll=width)
+                for k in kernels:
+                    head = f".visible .entry {k.name}("
+                    fallback = auto.split(head)[1].split("}")[0].split("ftlc_scalar:")[1].strip()
+                    self.assertTrue(plain.split(head)[1].split("}")[0].strip().endswith(fallback))
+
+    def test_distance_rejections(self):
+        text = (ROOT / "extra/distances.cu").read_text()
+        for old, changed, dropped in (
+                ("x[i] * y[i]", "x[i] * y[row]", {"row_dot"}),
+                ("x[i] - y[i]", "x[i] + y[i]", {"row_distance2"}),
+                ("-x[i]", "-x[row]", {"row_l1", "row_max_abs"}),
+                ("sum = fmaxf(sum,", "sum = fminf(sum,", {"row_max_abs"})):
+            self.assertIn(old, text)
+            kernels = tuple(parse(text.replace(old, changed)))
+            selected = {}
+            translate(compile_ir(kernels), kernels, "sm_89", cooperative=True, schedules=selected)
+            self.assertEqual(set(selected), {k.name for k in kernels} - dropped)
+
     def test_other_kernels_keep_their_code(self):
         matrix = (ROOT / "matrix.cu").read_text().split('extern "C" __global__ void matvec')[0]
-        self.assertEqual(lowered(matrix), "ret;")
+        self.assertIn("ftlc_scalar:", lowered(matrix))
+        self.assertEqual(lowered(matrix.replace("row * n + col", "col * n + row")), "ret;")
         for name in ("saxpy", "stencil", "warp_sum"):
             self.assertEqual(lowered((ROOT / (name + ".cu")).read_text()), "ret;")

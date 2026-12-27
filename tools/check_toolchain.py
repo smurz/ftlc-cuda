@@ -49,7 +49,8 @@ def main():
     nvcc = shutil.which(args.nvcc)
     if not nvcc:
         raise ValueError("set NVCC or add nvcc to PATH")
-    files = sorted((ROOT / "examples").glob("*.cu"))
+    examples = ROOT / "examples"
+    files = sorted(examples.glob("*.cu")) + sorted((examples / "extra").glob("*.cu"))
     if args.sources:
         files = [f for f in files if f.stem in args.sources]
         if len(files) != len(args.sources):
@@ -62,7 +63,8 @@ def main():
         for arch in args.arch:
             for source in files:
                 shutil.copyfile(source, work / source.name)
-                output = args.out / arch / source.stem
+                module = source.relative_to(examples)
+                output = args.out / arch / module.with_suffix("")
                 output.mkdir(parents=True)
                 flag = "-arch=" + arch
                 commands = {
@@ -88,7 +90,7 @@ def main():
                                            "--specialize-zero", "affine.4"]
                 for key, command in commands.items():
                     result = build(key, [*command, "-o", f"{key}.cubin"], work, output)
-                    print(json.dumps(dict(kernel_file=source.name, arch=arch, tool=key,
+                    print(json.dumps(dict(kernel_file=module.as_posix(), arch=arch, tool=key,
                                           source_sha256=sha256(source.read_bytes()).hexdigest(),
                                           options=command[1:], **result)),
                           file=log, flush=True)

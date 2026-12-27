@@ -9,7 +9,8 @@ from .cases import SIZES, cases
 from .report import aggregate, ratio, require, validate
 from .run import DEFAULT_BATCH, image, orders
 
-GOAL = 1.25  # Minimum full-corpus paired speedup against default NVCC.
+MEDIAN_GOAL = 1.05  # At least half of the original cases should benefit.
+GOAL = 1.30  # Minimum full-corpus paired speedup against default NVCC.
 CYCLE = 6  # One cycle contains all three-arm permutations and three two-arm reversals.
 EXPECTED_ENTRIES = 30  # Frozen 0.2.0 corpus. Affine has four equally weighted subcases.
 
@@ -18,6 +19,7 @@ def checked_run(path, build):
     require(not (path.parent / "STOP").exists(), "discard a contested series")
     records = [json.loads(line) for line in path.read_text().splitlines()]
     head, rows = validate(records)
+    require(head.get("suite", "original") == "original", "expected the original benchmark suite")
     require(head["reference"] == "stock" and not head["check_only"] and not head["nvcc_guard"],
             "expected plain FTLC and stock NVCC")
     require(head["batch"] == DEFAULT_BATCH and head["pairs"] >= 2 * CYCLE, "insufficient sampling")
@@ -70,6 +72,7 @@ def statistics(rows):
     return dict(speedup=aggregate(rows, "stock"), stock_first=by_order(rows, True),
                 ftlc_first=by_order(rows, False), min_leave_one_cycle_out=min(omitted),
                 cases=len(rows), faster=sum(r > 1 for r in scores), median_case=median(scores),
+                at_least_median_goal=sum(r >= MEDIAN_GOAL for r in scores),
                 sizes={size: aggregate([r for r in rows if r[0].startswith(size + "/")], "stock")
                        for size in SIZES})
 
@@ -88,6 +91,7 @@ def main():
     require(len(devices) == 1 and len(seeds) == 2, "need one device and two seeds")
     print(json.dumps(reports, indent=2))
     require(all(report["speedup"] >= GOAL for report in reports), "speedup target missed")
+    require(all(report["median_case"] >= MEDIAN_GOAL for report in reports), "median target missed")
 
 
 if __name__ == "__main__":

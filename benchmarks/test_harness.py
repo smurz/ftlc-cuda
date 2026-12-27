@@ -13,6 +13,7 @@ if np is not None:
     from .confirm import statistics
     from .buffers import Buffers, GUARD_BYTES
     from .cases import cases
+    from .distances import SUITES
     from .driver import U64
     from .report import validate
     from .run import orders
@@ -59,6 +60,18 @@ class Fixtures(unittest.TestCase):
                             buffers.verify(2)
                         break
 
+    def test_separate_suites(self):
+        original = list(SUITES["original"]("edge", 0))
+        extra = list(SUITES["distances"]("edge", 0))
+        self.assertEqual(len(original), 33)
+        self.assertEqual({case.entry for case in extra},
+                         {"row_dot", "row_distance2", "row_l1", "row_max_abs"})
+        self.assertTrue({case.name for case in original}.isdisjoint(case.name for case in extra))
+        for case in extra:
+            self.assertTrue(np.all(case.args[case.out] != case.expected))
+            self.assertEqual(case.args[-1], 33)
+            self.assertEqual(case.grid, (1, 1, 1))
+
     def test_balance(self):
         for arms in [("a", "b"), ("a", "b", "c")]:
             rows = list(orders(arms, 12))
@@ -92,6 +105,8 @@ class Fixtures(unittest.TestCase):
             rows.append(dict(event="pair", order=order, index=i, us={"stock": 2, "ftlc": 1}))
         rows.extend([dict(event="verified", key=key), dict(event="complete", count=1, time=2)])
         self.assertEqual(len(validate(rows)[1]), 1)
+        with self.assertRaisesRegex(ValueError, "unknown case"):
+            validate([dict(rows[0], suite="distances"), *rows[1:]])
         for invalid in ([], rows[:-1], rows[1:], rows + [{"event": "FAIL"}], rows[:-3]+rows[-2:]):
             with self.assertRaises(ValueError):
                 validate(invalid)

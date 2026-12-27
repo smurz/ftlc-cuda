@@ -4,8 +4,11 @@ import re
 
 from .matvec import matvec
 from .patterns import HISTOGRAM, INCLUSIVE_SCAN, NORMALIZE_EXP, SPARSE_DOT, TRANSPOSE
-from .reduction_rules import MATVEC, REVERSE, ROW_MAX, ROW_NORM, STRIDED_SUM
-from .reductions import reverse_tile, row_max, row_norm, strided_sum
+from .reduction_rules import (MATVEC, REVERSE, ROW_DISTANCE, ROW_DOT, ROW_L1, ROW_MAX,
+                              ROW_MAX_ABS, ROW_NORM, STRIDED_SUM)
+from .reductions import (reverse_tile, row_distance2, row_dot, row_l1, row_max,
+                         row_max_abs, row_norm, strided_sum)
+from .matrix import MATMUL, matmul
 from .warp import inclusive_scan, normalize_exp, sparse_dot
 
 # Each CTA can own a private, zero-initialized counter table in 8 KiB.
@@ -148,7 +151,9 @@ def schedule(body, code):
                           (NORMALIZE_EXP, normalize_exp), (TRANSPOSE, transpose),
                           (INCLUSIVE_SCAN, inclusive_scan), (REVERSE, reverse_tile),
                           (STRIDED_SUM, strided_sum), (ROW_NORM, row_norm), (ROW_MAX, row_max),
-                          (MATVEC, matvec)):
+                          (MATVEC, matvec), (MATMUL, matmul),
+                          (ROW_DOT, row_dot), (ROW_DISTANCE, row_distance2),
+                          (ROW_L1, row_l1), (ROW_MAX_ABS, row_max_abs)):
         args = pattern.bind(body)
         if args:
             return version(pattern, args, emit, code), emit.__name__
@@ -164,7 +169,7 @@ def version(pattern, args, emit, code):
         dst = f"a_{key}" if pattern.parameters[key].endswith("*") else f"u_{key}"
         instructions.append(f"ld.param.{KINDS[dst[0]]} %{dst}, [{param}];")
     # A partial grid may cover only a prefix. Preserve its logical extent.
-    axes = ("z",) if pattern is TRANSPOSE else ("y", "z")
+    axes = ("z",) if pattern is TRANSPOSE or pattern is MATMUL else ("y", "z")
     for axis in axes:
         for dim in ("ntid", "nctaid"):
             instructions.extend([f"mov.u32 %u_axis, %{dim}.{axis};",

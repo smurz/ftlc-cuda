@@ -7,7 +7,8 @@ from math import isfinite
 from pathlib import Path
 from statistics import geometric_mean, median
 
-from .cases import SIZES, cases
+from .cases import SIZES
+from .distances import SUITES
 from .run import MAX_BATCH, orders
 
 
@@ -30,6 +31,7 @@ def validate(records):
     require(keys and len(set(keys)) == len(keys), "missing or duplicate keys")
     require(ref in ("nvcc", "stock") and 0 < head["batch"] <= MAX_BATCH, "invalid settings")
     require((count == 0 if head["check_only"] else count > 0 and count % 6 == 0), "invalid pairs")
+    cases = SUITES[head.get("suite", "original")]
     known = {case.name: case for case in cases("edge", head["seed"])}
     results = []
     for key in keys:
@@ -78,7 +80,7 @@ def summarize(path):
     require(not (path.parent / "STOP").exists(), "discard a contested series")
     head, results = validate([json.loads(line) for line in path.read_text().splitlines()])
     ref = head["reference"]
-    print(head["device"], head["arch"], len(head["keys"]), "verified,", head["pairs"], "pairs")
+    print(head.get("suite", "original"), head["device"], head["arch"], len(head["keys"]), "verified,", head["pairs"], "pairs")
     if not results:
         return
     print(f"case                      {ref:>8}_us  ftlc_us    ratio      MAD   wins   even    odd  guarded/plain speedup")

@@ -31,7 +31,7 @@ def sample(work, env, command, dest):
     ms = (perf_counter() - start) * MS_PER_SECOND
     if process.returncode or not isfinite(ms) or ms <= 0 or not dest.read_bytes().startswith(b"\x7fELF"):
         raise RuntimeError((command, process.stdout.decode(errors="replace")))
-    return dict(ms=ms, sha256=digest(dest), log=process.stdout.decode(errors="replace"))
+    return dict(ms=ms, command=command, sha256=digest(dest), log=process.stdout.decode(errors="replace"))
 
 
 def prepare(args, work):

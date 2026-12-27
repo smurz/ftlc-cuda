@@ -1,4 +1,4 @@
-"""Verify alternating full-batch compiler timings against a measured FTLC build."""
+"""Verify alternating single-file or full-batch compiler timings against a measured FTLC build."""
 
 import argparse
 from hashlib import sha256
@@ -10,12 +10,13 @@ import re
 from statistics import median
 import sys
 
-from time_compile import DEFAULT_PAIRS, ORDER_SEED, ROOT
+from time_compile import DEFAULT_PAIRS, ORDER_SEED, ROOT, file_summary
 
 sys.path.insert(0, str(ROOT))
 from ftlc_cuda.cli import FTLC_SHA256
 
-MIN_SPEEDUP = 5.0  # Lower bound of the 0.5 compilation target.
+BATCH_GOAL = 7.0  # Lower bound of the 0.6 full-build target.
+FILE_GOAL = 3.0  # Separate CLI invocations per translation unit.
 MODULES = 17  # Original example corpus.
 TOOLS = ("ftlc", "nvcc")
 
@@ -38,7 +39,8 @@ def verify(directory, build):
     tools = config["tools"]
     count = config["pairs"]
     arch = config["arch"]
-    require(config["batch"] and count >= DEFAULT_PAIRS and count % 2 == 0, "need balanced batch trials")
+    require(isinstance(config["batch"], bool) and count >= DEFAULT_PAIRS and count % 2 == 0,
+            "need balanced trials")
     require(len(names) == MODULES and config["sources"] == sources, "changed corpus")
     require(config["ftlc"] == FTLC_SHA256 and config["package"] == inventory(ROOT / "ftlc_cuda", False),
             "changed compiler")
@@ -52,17 +54,59 @@ def verify(directory, build):
         require(not re.search(r"FAIL|DIFFERS|fatal|error\s*:", row["log"], re.I), "compiler error")
         return row
 
+    def check_ftlc(name, digest):
+        binary = (build / arch / Path(name).stem / "ftlc.cubin").read_bytes()
+        require(binary.startswith(b"\x7fELF") and sha256(binary).hexdigest() == digest,
+                f"FTLC image mismatch for {name}")
+
+    if config["batch"]:
+        result = batches(names, tools, count, arch, read, check_ftlc)
+        goal = BATCH_GOAL
+    else:
+        result = individual(names, tools, count, arch, read, check_ftlc)
+        goal = FILE_GOAL
+    require(next(rows, None) is None, "extra sample")
+    require(result == json.loads((directory / "summary.json").read_text()), "summary mismatch")
+    print(json.dumps(result, indent=2))
+    require(result["paired_total"] >= goal, "compilation target missed")
+
+
+def individual(names, tools, count, arch, read, check_ftlc):
+    rng = random.Random(ORDER_SEED)
+    samples = {name: [] for name in names}
+    digests = {}
+    for i in range(-1, count):
+        rng.shuffle(names)
+        for name in names:
+            pair = {}
+            for tool in (TOOLS if i % 2 == 0 else reversed(TOOLS)):
+                row = read(tool)
+                cmd = [*tools[tool], "-arch=" + arch, name, "-o", tool + ".cubin"]
+                require(row["file"] == name and row["pair"] == i and row["command"] == cmd,
+                        "altered file or order")
+                digest = row["sha256"]
+                require(re.fullmatch("[0-9a-f]{64}", digest) and
+                        digests.setdefault((tool, name), digest) == digest, "changed image")
+                if i < 0 and tool == "ftlc":
+                    check_ftlc(name, digest)
+                pair[tool] = row["ms"]
+            if i >= 0:
+                samples[name].append(pair)
+    return file_summary(samples)
+
+
+def batches(names, tools, count, arch, read, check_ftlc):
     expected = {tool: {} for tool in TOOLS}
     for name in names:
         for tool in TOOLS:
             row = read(tool)
+            require(row["command"] == [*tools[tool], "-arch=" + arch, name, "-o", tool + ".cubin"],
+                    "unexpected reference command")
             digest = row["sha256"]
             stem = Path(name).stem
             require(row["file"] == name and re.fullmatch("[0-9a-f]{64}", digest), "bad reference")
             if tool == "ftlc":
-                binary = (build / arch / stem / "ftlc.cubin").read_bytes()
-                require(binary.startswith(b"\x7fELF") and sha256(binary).hexdigest() == digest,
-                        f"FTLC image mismatch for {name}")
+                check_ftlc(name, digest)
             expected[tool][stem + ".cubin"] = digest
 
     rng = random.Random(ORDER_SEED)
@@ -77,13 +121,9 @@ def verify(directory, build):
             require(row["images"] == expected[tool], "missing or altered image")
             if i >= 0:
                 samples[tool].append(row["ms"])
-    require(next(rows, None) is None, "extra sample")
     ratios = [n / f for n, f in zip(samples["nvcc"], samples["ftlc"], strict=True)]
-    result = dict(median_ms={k: median(v) for k, v in samples.items()}, paired_total=median(ratios),
-                  files=len(names), speedups=ratios)
-    require(result == json.loads((directory / "summary.json").read_text()), "summary mismatch")
-    print(json.dumps(result, indent=2))
-    require(result["paired_total"] >= MIN_SPEEDUP, "compilation target missed")
+    return dict(median_ms={k: median(v) for k, v in samples.items()}, paired_total=median(ratios),
+                files=len(names), speedups=ratios)
 
 
 if __name__ == "__main__":

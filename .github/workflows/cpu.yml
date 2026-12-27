@@ -32,13 +32,13 @@ jobs:
         run: |
           python -B -m unittest discover -v
           cd artifacts
-          for source in ../examples/*.cu; do
+          for source in ../examples/*.cu ../examples/extra/*.cu; do
             ftlc-cuda "$source" --ptx -o "$(basename "$source").ptx"
             ftlc-cuda "$source" --ptx --cooperative -o "$(basename "$source").cooperative.ptx"
           done
-          test "$(grep -h 'ftlc_scalar:' ./*.cooperative.ptx | wc -l)" -eq 10
-          ftlc-cuda --batch --cooperative --ptx -o batch ../examples/*.cu
-          for source in ../examples/*.cu; do
+          test "$(grep -h 'ftlc_scalar:' ./*.cooperative.ptx | wc -l)" -eq 15
+          ftlc-cuda --batch --cooperative --ptx -o batch ../examples/*.cu ../examples/extra/*.cu
+          for source in ../examples/*.cu ../examples/extra/*.cu; do
             cmp "batch/$(basename "$source" .cu).ptx" "$(basename "$source").cooperative.ptx"
           done
           if grep -q 'ftlc_scalar:' ./*.cu.ptx; then exit 1; fi

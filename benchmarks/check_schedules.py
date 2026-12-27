@@ -3,12 +3,14 @@
 import argparse
 from contextlib import ExitStack
 import json
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
 
 from .buffers import Buffers
 from .cases import Case, ceildiv
+from .distances import row_cases
 from .driver import Driver
 from .run import image
 
@@ -128,6 +130,32 @@ def reduction_fixtures(floats, blank):
                        1, expected, (blocks, 1, 1), (threads, 1, 1))
 
 
+def extra_fixtures():
+    # A separate RNG leaves the original validation and timing inputs intact.
+    rng = np.random.default_rng(SEED)
+    widths = (1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 129)
+    rows = 137  # Last block contains nine rows at a 128-thread launch.
+    for width in widths:
+        yield from row_cases(rng, rows, width, ((128, 2), (63, 3), (64, 2)))
+
+    # Full tiles, partial tiles, unlaunched suffixes and scalar fallback.
+    for n, tile, grid in ((95, 16, 6), (96, 16, 6), (97, 16, 7), (127, 16, 7),
+                          (128, 16, 8), (129, 8, 17), (193, 16, 13), (256, 16, 16)):
+        a, b = rng.integers(-8, 9, size=(2, n, n)).astype(np.float32) / 4
+        product = (a.astype(np.float64) @ b).astype(np.float32)
+        product[grid * tile:, :] = FILL
+        product[:, grid * tile:] = FILL
+        args = (a.ravel(), b.ravel(), np.full(product.size, FILL, np.float32), n)
+        yield Case("matmul", "matrix", "matmul", args, 2, product.ravel(), (grid, grid, 1), (tile, tile, 1))
+
+    # Exercise both ends of the prefetch interval and the grouped dispatch boundary.
+    for width in TREE_WIDTHS:
+        yield from row_cases(rng, TREE_ROWS, width, ((THREADS, ceildiv(TREE_ROWS, THREADS)),))
+    boundary = 4096  # First full grid using the large-row schedule.
+    for count in (boundary - 1, boundary, boundary + 1):
+        yield from row_cases(rng, count, PARTIAL_WIDTH, ((THREADS, ceildiv(count, THREADS)),))
+
+
 def check(driver, case, build):
     with ExitStack() as stack:
         buffers = Buffers(driver, stack, case)
@@ -149,7 +177,7 @@ def main():
     args = parser.parse_args()
     tested = 0
     with Driver() as driver:
-        for case in fixtures():
+        for case in chain(fixtures(), extra_fixtures()):
             print(json.dumps(dict(kernel=case.entry, grid=case.grid, block=case.block,
                                   scalars=[arg for arg in case.args if isinstance(arg, int)])), flush=True)
             check(driver, case, args.build)

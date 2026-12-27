@@ -1,6 +1,7 @@
 """Recognize a deliberately small CUDA grammar. The host frontend owns the kernel bodies."""
 
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 import re
 
@@ -33,7 +34,7 @@ class Parameter:
     builtin: str = ""
     shared_bytes: int = 0
 
-    @property
+    @cached_property
     def spec(self):
         spec = self.declaration.removesuffix(self.name)
         base = base_type(spec.removeprefix("volatile ") if self.shared_bytes else spec)
@@ -41,7 +42,7 @@ class Parameter:
         scalar = base.removesuffix(" *")
         return aliases.get(scalar, scalar) + ("*" if scalar != base else "")
 
-    @property
+    @cached_property
     def name(self):
         return re.search(IDENTIFIER + r"$", self.declaration)[0]
 

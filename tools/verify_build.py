@@ -15,11 +15,22 @@ from ftlc_cuda.backend import ARCHITECTURES
 from ftlc_cuda.source import parse
 
 
-def verify(directory, targets, nvcc_guard=False):
-    modules = {p.name: p for p in (ROOT / "examples").glob("*.cu")}
+# The complete example build must exercise all 15 rules in cooperative mode.
+SCHEDULES = dict(block_reverse="reverse_tile", block_scan="inclusive_scan", csr_spmv="sparse_dot",
+                 row_dot="row_dot", row_distance2="row_distance2", row_l1="row_l1",
+                 row_max_abs="row_max_abs", partial_sums="strided_sum", histogram="histogram",
+                 matmul="matmul", matvec="matvec", row_norm2="row_norm", row_max="row_max",
+                 softmax="normalize_exp", transpose="transpose")
+
+
+def verify(directory, targets, nvcc_guard=False, cooperative=False):
+    examples = ROOT / "examples"
+    modules = {p.relative_to(examples).as_posix(): p for folder in (examples, examples / "extra")
+               for p in folder.glob("*.cu")}
     if not modules or not targets or len(set(targets)) != len(targets):
         raise ValueError("empty input or duplicate target")
     missing = set()
+    pending = {arch: SCHEDULES.copy() for arch in targets} if cooperative else {}
     for name in modules:
         tools = ["ftlc", "nvcc", "stock"]
         if name == "optional_bias.cu":
@@ -35,7 +46,7 @@ def verify(directory, targets, nvcc_guard=False):
         source = modules[name]
         if row["source_sha256"] != sha256(source.read_bytes()).hexdigest():
             raise ValueError(f"source changed: {name}")
-        prefix = directory / arch / source.stem / key
+        prefix = directory / arch / Path(name).with_suffix("") / key
         binary = prefix.with_suffix(".cubin").read_bytes()
         if (not binary.startswith(b"\x7fELF") or row["sha256"] != sha256(binary).hexdigest()
                 or not math.isfinite(row["seconds"]) or row["seconds"] <= 0):
@@ -48,12 +59,22 @@ def verify(directory, targets, nvcc_guard=False):
         if (sorted(names) != sorted(expected) or len(counts) != len(names) or len(traffic) != len(names)
                 or any(int(n) <= 0 for n in counts) or re.search(r"FAIL|DIFFERS|fatal|error\s*:", log, re.I)):
             raise ValueError(f"missing resources or failed compilation: {prefix}")
+        if cooperative and key == "ftlc":
+            chosen = re.findall(r"^cooperative schedule (\w+) -> (\w+)$", log, re.MULTILINE)
+            if "--cooperative" not in row["options"] or "--fallback-nvcc" in row["options"]:
+                raise ValueError(f"wrong compilation flags: {prefix}")
+            for entry, rule in chosen:
+                if entry not in names or pending[arch].pop(entry, None) != rule:
+                    raise ValueError(f"unexpected cooperative lowering: {prefix}, {entry} -> {rule}")
         images[arch] += 1
         entries[arch] += len(names)
         registers[arch] = max(registers[arch], *map(int, counts))
         spills[arch] += sum(bool(int(a) or int(b)) for a, b in traffic)
     if missing:
         raise ValueError(f"missing builds: {sorted(missing)}")
+    for arch, rules in pending.items():
+        if rules:
+            raise ValueError(f"missing schedules for {arch}: {sorted(rules)}")
     for arch in targets:
         print(arch, images[arch], "images,", entries[arch], "entries, max", registers[arch],
               "registers,", spills[arch], "entries with spills")
@@ -64,5 +85,6 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--arch", nargs="+", choices=ARCHITECTURES, default=ARCHITECTURES)
     parser.add_argument("--nvcc-guard", action="store_true")
+    parser.add_argument("--cooperative", action="store_true", help="require every guarded schedule")
     args = parser.parse_args()
-    verify(args.directory, args.arch, args.nvcc_guard)
+    verify(args.directory, args.arch, args.nvcc_guard, args.cooperative)

@@ -6,12 +6,23 @@ FTLC 0.4.26, translates the optimized text IR to PTX and optionally runs
 NVIDIA `ptxas` to produce a CUBIN. Each kernel has its original name and
 argument order. The generated host adapter is never run.
 
-**New in 0.5.0** &mdash; [compile several files in one command](#compile-a-batch)
-and opt into ten schedules recognized from typed FTLC IR. New schedules
-cover grid-stride sums, squared row norms, row maxima, block reversal and
-square matrix-vector products. [See the evaluation and limits](docs/optimization-05.md).
+**0.6 development preview** adds a [persistent compiler](#compile-in-a-worker)
+and five guarded GPU schedules. The compiler recognizes 15 computations
+from typed FTLC IR. [Preview results and limits](docs/optimization-06.md).
 
-## Performance vs NVCC
+| 0.6 preview vs stock NVCC | Paired speedup | Target |
+| --- | ---: | ---: |
+| Serial batch of 17 files | **7.639×** | ≥7× |
+| 17 separate CLI invocations | 2.905× | ≥3× |
+| GPU geometric mean, original suite | 1.2625× and 1.2668× | ≥1.30× |
+| GPU median, original 99 cases | 1.0086× and 1.0060× | ≥1.05× |
+
+Only the batch target was met. Four additional row reductions averaged
+1.742× over 12 separately scored cases on one input seed. This result
+is excluded from the original suite. Both GPU suites ran on a single
+RTX 4080 Laptop GPU. Compilation used CUDA Toolkit 13.4.2 under WSL.
+
+## 0.5.0 release performance vs NVCC
 
 **Compilation** of all 17 example files to CUBIN used CUDA Toolkit
 13.4.2, `-O3` and `sm_89` on Linux under WSL. Both tools ran serially,
@@ -100,6 +111,25 @@ only after the entire batch succeeds. Source stems must be unique. Add
 `--ptx` to emit PTX instead of CUBINs. Use single-file mode for `--keep`,
 `--optimize-ptx` and explicit `--specialize-zero` guards.
 
+## Compile in a worker
+
+A build system can keep the compiler open while files change. Send one
+JSON array per line with a source path and an output path. The worker
+reads each source again, runs the frontend and returns one JSON response
+per line. Paths are relative to the worker's working directory.
+
+```bash
+printf '%s\n' '["examples/saxpy.cu","artifacts/one.cubin"]' \
+  '["examples/rows.cu","artifacts/two.cubin"]' | \
+  python3 -m ftlc_cuda --worker --cooperative -arch=sm_89
+```
+
+The worker verifies the compiler once at startup. It processes requests
+serially until EOF and uses the same options for each. A failed request
+returns `{"ok": false, "error": "..."}` and preserves the previous file.
+Subsequent requests can still succeed. The process exits nonzero if any
+request failed. Keep this process private to trusted build inputs.
+
 ## Cooperative scheduling
 
 ```bash
@@ -115,8 +145,11 @@ The compiler recognizes a small set of complete computations. It can tile a
 transpose, combine histogram counts in shared memory, distribute sparse dot
 products and stable softmax across lanes, and use warp shuffles for inclusive
 scan. Version 0.5 adds grid-stride sums, squared row norms, row maxima,
-block reversal and square matrix-vector products. It also uses L2 eviction hints for selected maps with
-multiple reads and one write. The argument list and launch dimensions stay
+block reversal and square matrix-vector products. The 0.6 preview adds
+square matrix multiplication, row dot products, squared distances,
+L1 norms and maximum absolute values. These schedules can use fused
+multiply-add. The compiler also uses L2 eviction hints for selected
+maps with multiple reads and one write. The argument list and launch dimensions stay
 the same. Unsupported shapes use the scalar code. Explicit guards take
 precedence over cooperative scheduling. With `-v` the compiler prints
 the count and each selected rule, such as
@@ -177,9 +210,11 @@ ftlc-cuda --optimize-ptx artifacts/affine.ptx -arch=sm_89 \
 * PTX 7.8 for `sm_86`, `sm_89` and `sm_90`, PTX 8.7 for `sm_120`.
   Assembly requires a toolkit supporting the selected target.
 * `--unroll N` controls straight-line read-only loops with an unsigned
-  increment of one or two and an invariant upper bound. The default is
-  32 source iterations, accounting for two-way frontend unrolling.
-  Use 1 for the original loop. The compiler peels partial chunks and
+  increment of one or two and an invariant upper bound. The CLI selects
+  four source iterations for scalar fallbacks of scheduled row reductions,
+  CSR and softmax on `sm_89`. Otherwise it uses 32, accounting for two-way
+  frontend unrolling. Short cleanup loops can stay scalar. Use 1 for the
+  original loop. The compiler peels partial chunks and
   preserves the order of the floating-point operations. The best width
   depends on the workload and GPU.
 * `--fallback-nvcc` lets NVCC handle rejected CUDA syntax or unsupported

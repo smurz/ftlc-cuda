@@ -33,8 +33,29 @@ def induction(body, label, block):
     return body.value(index, "i32"), body.value(limit, "i32"), int(inc.args[1])
 
 
+def cleanup_loop(body, label, limit):
+    # FTLC sends both short inputs and the remainder after a paired loop here.
+    # Avoid cloning the single-step body. Keep its back edge and all tests intact.
+    short = tail = False
+    for pred in body.predecessors[label] - {label}:
+        block = body.blocks[pred]
+        if len(block) < 2 or block[-1].op != "CondBr":
+            continue
+        cond, yes, no = block[-1].args
+        test = next((inst for inst in block if inst.result == cond), None)
+        if test is None:
+            continue
+        if test.op == "Uge" and no == label and test.args[1] == "2":
+            short |= test.args[0] == limit
+        if test.op == "Ult" and yes == label:
+            tail |= test.args[1] == limit
+    return short and tail
+
+
 def emit_block(body, label, block, factor):
     loop = induction(body, label, block) if factor > 1 else None
+    if loop and loop[2] == 1 and cleanup_loop(body, label, block[-2].args[1]):
+        loop = None
     if loop and factor > loop[2]:
         index, limit, step = loop
         yield from counted_loop(body, label, block, factor // step, index, limit, step)

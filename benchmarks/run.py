@@ -13,7 +13,8 @@ import time
 import numpy as np
 
 from .buffers import Buffers
-from .cases import SIZES, cases
+from .cases import SIZES
+from .distances import SUITES
 from .driver import Driver
 
 DEFAULT_PAIRS = 12  # Two full cycles of the six three-arm orders.
@@ -101,6 +102,7 @@ def parse():
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sizes", choices=SIZES, nargs="+", default=list(SIZES))
+    parser.add_argument("--suite", choices=SUITES, default="original")
     parser.add_argument("--cases", nargs="+")
     parser.add_argument("--reference", choices=("nvcc", "stock"), default="nvcc")
     parser.add_argument("--nvcc-guard", action="store_true", help="use versioned stock PTX for affine")
@@ -118,6 +120,7 @@ def parse():
 
 def main():
     args = parse()
+    cases = SUITES[args.suite]
     names = [case.name for case in cases("edge", args.seed)]
     selected = args.cases or names
     if (len(set(selected)) != len(selected) or set(selected) - set(names)
@@ -130,7 +133,7 @@ def main():
 
         try:
             with Driver() as driver:
-                log("start", keys=keys, arch=driver.arch, device=driver.name, driver=driver.version,
+                log("start", suite=args.suite, keys=keys, arch=driver.arch, device=driver.name, driver=driver.version,
                     python=platform.python_version(), numpy=np.__version__, time=time.time(),
                     reference=args.reference, nvcc_guard=args.nvcc_guard, batch=args.batch, seed=args.seed,
                     pairs=0 if args.check_only else args.pairs, check_only=args.check_only)
