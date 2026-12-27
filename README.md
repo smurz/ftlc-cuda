@@ -34,6 +34,25 @@ replace `python3 -m ftlc_cuda` with `ftlc-cuda`.
 address folding, mask rematerialization and predicate reuse. FTLC always
 uses `-O3`. Use `--ftlc PATH` and `--ptxas PATH` to override the environment.
 
+## Cooperative scheduling
+
+```bash
+ftlc-cuda --cooperative examples/csr_spmv.cu -arch=sm_89 -v -o artifacts/dot.cubin
+```
+
+Use this mode only for independent outputs with disjoint buffers, immutable
+inputs and no concurrent observers of atomic updates. It allows floating-point
+reassociation and reciprocal multiplication. Results may differ for ill-conditioned
+sums. Use the ordinary compiler when source order or exceptional values matter.
+
+The compiler recognizes a small set of complete computations. It can tile a
+transpose, combine histogram counts in shared memory, distribute sparse dot
+products and stable softmax across lanes, and use warp shuffles for inclusive
+scan. The argument list and launch dimensions stay the same. The code retains
+a scalar route for unsupported shapes. An unmatched computation or explicitly
+versioned entry keeps its regular lowering. Use `-v` to inspect the count of
+cooperative entries.
+
 ## Guarded specialization
 
 ```bash
@@ -114,10 +133,11 @@ Set `FTLC` for real frontend checks. NumPy 2 or later is required for
 benchmark tests. The compiler itself uses only the standard library.
 The CPU interpreter covers selected kernels and every remainder for the
 CSR loop. See [the benchmark protocol](docs/benchmarks.md) for independent
-GPU checks and timing. The [Ada results](docs/ada-results.md) report
-2.20x for compilation of 17 files and 1.023x for repeated GPU execution
-across 30 entries. Three cases trail stock NVCC by more than 5% in both
-input sets. Only the RTX 4080 Laptop GPU has runtime evidence.
+GPU checks and timing. The [0.2.0 measurements](docs/ada-results.md) used
+the default scalar schedules. The [0.3.0 cooperative results](docs/cooperative-results.md)
+show a 1.177x and 1.179x geometric mean over the same 30 entries against
+stock NVCC. The median case is close to parity. A few large improvements
+account for much of the gain. Only the RTX 4080 Laptop GPU has runtime evidence.
 
 ## License
 

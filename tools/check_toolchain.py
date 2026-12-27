@@ -37,6 +37,7 @@ def main():
     from ftlc_cuda.backend import ARCHITECTURES
     parser.add_argument("--arch", nargs="+", choices=ARCHITECTURES, default=ARCHITECTURES)
     parser.add_argument("--unroll", type=int, help="override counted loop width for an ablation")
+    parser.add_argument("--cooperative", action="store_true", help="enable cooperative schedules in FTLC")
     parser.add_argument("--nvcc-guard", action="store_true", help="also version NVCC PTX for affine")
     parser.add_argument("--sources", nargs="+", help="restrict to the given example stems")
     args = parser.parse_args()
@@ -69,6 +70,8 @@ def main():
                     "nvcc": [str(Path(nvcc).resolve()), "-std=c++20", "--cubin", "--fmad=false",
                              flag, "-Xptxas=-v", source.name],
                 }
+                if args.cooperative:
+                    commands["ftlc"].append("--cooperative")
                 if args.unroll is not None:
                     commands["ftlc"].extend(["--unroll", str(args.unroll)])
                 if source.stem == "optional_bias":

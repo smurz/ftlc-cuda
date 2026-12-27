@@ -28,6 +28,16 @@ A changed binary on a repeated invocation aborts the measurement. The
 reported total is the median of paired sums over the source files.
 Use `--no-fmad` for the separate NVCC configuration without contraction.
 
+### Cooperative mode
+
+Add `--cooperative` to both `tools/check_toolchain.py` and
+`tools/time_compile.py` to measure the optional parallel schedules.
+Keep the same NVCC flags. Start a new output directory for this build.
+The generated entry includes the ordinary scalar lowering and guards for
+unsupported dimensions. Inspect the entry count in each FTLC build log.
+See [the cooperative results](cooperative-results.md) for the exact flags,
+input restrictions and two-run confirmation procedure.
+
 ## Verify before timing
 
 Use an idle GPU reserved for the entire run. The runner selects the first

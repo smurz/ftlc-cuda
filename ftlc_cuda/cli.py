@@ -69,6 +69,8 @@ def fallback(args, work, reason):
 def compile_file(args):
     if args.source.resolve() == args.output.resolve():
         raise ValueError("output would overwrite the source")
+    if args.cooperative and (args.no_ptx_opt or args.optimize_ptx):
+        raise ValueError("cooperative scheduling requires CUDA source and PTX optimization")
     if args.keep:
         args.keep.mkdir(parents=True, exist_ok=False)
     start = perf_counter()
@@ -96,7 +98,10 @@ def compile_file(args):
             if args.verbose and guards:
                 print("guarded parameters", ", ".join(guards), file=sys.stderr)
             try:
-                ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, guards, args.unroll).encode("ascii")
+                ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, guards,
+                                args.unroll, args.cooperative).encode("ascii")
+                if args.cooperative and args.verbose:
+                    print("cooperative entries", ptx.count(b"ftlc_scalar:"), file=sys.stderr)
             except ValueError as exc:
                 return fallback(args, work, exc)
         translated = perf_counter()
@@ -132,6 +137,8 @@ def main(argv=None):
     parser.add_argument("--ptx", action="store_true", help="emit PTX without invoking ptxas")
     parser.add_argument("--unroll", type=int, choices=UNROLL_WIDTHS, default=DEFAULT_UNROLL,
                         help="maximum width for simple read-only counted loops (1 disables)")
+    parser.add_argument("--cooperative", action="store_true",
+                        help="allow independent output scheduling, privatized atomics and FP reassociation")
     parser.add_argument("--no-ptx-opt", action="store_true", help="skip backend peephole optimizations")
     parser.add_argument("--specialize-zero", action="append", default=[], metavar="ENTRY.ARG",
                         help="guard a zero integer or null pointer fast path, repeatable")

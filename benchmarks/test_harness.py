@@ -10,6 +10,7 @@ except ImportError:
     np = None
 
 if np is not None:
+    from .confirm import statistics
     from .buffers import Buffers, GUARD_BYTES
     from .cases import cases
     from .driver import U64
@@ -64,6 +65,17 @@ class Fixtures(unittest.TestCase):
             for column in zip(*rows):
                 self.assertEqual({column.count(a) for a in arms}, {len(rows)//len(arms)})
             self.assertTrue(all(a == b[::-1] for a, b in zip(rows[::2], rows[1::2])))
+
+    def test_confirmation_orders(self):
+        arms = ("stock", "ftlc", "guarded")
+        samples = [{"stock": 2 if seq.index("stock") < seq.index("ftlc") else 1,
+                    "ftlc": 1, "guarded": 7} for seq in orders(arms, 12)]
+        # The diagnostic follows relative arm order even in the three-arm permutation.
+        report = statistics([(size + "/affine", "affine", samples)
+                             for size in ("edge", "small", "large")])
+        self.assertAlmostEqual(report["stock_first"], 2)
+        self.assertAlmostEqual(report["ftlc_first"], 1)
+        self.assertAlmostEqual(report["min_leave_one_cycle_out"], 1.5)
 
     def test_incomplete_series(self):
         arms = ["stock", "ftlc"]

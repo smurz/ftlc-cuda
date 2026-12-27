@@ -47,6 +47,8 @@ def benchmark(args, work, log):
     env.pop("PYTHONPATH", None)
     tools = {"ftlc": [sys.executable, "-m", "ftlc_cuda", "-O3"],
              "nvcc": [os.getenv("NVCC", "nvcc"), "-std=c++20", "--cubin", "-O3"]}
+    if args.cooperative:
+        tools["ftlc"].append("--cooperative")
     if args.no_fmad:
         tools["nvcc"].append("--fmad=false")
     version = subprocess.check_output([tools["nvcc"][0], "--version"], text=True, env=env)
@@ -79,6 +81,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--arch", default="sm_89")
     parser.add_argument("--pairs", type=int, default=DEFAULT_PAIRS)
+    parser.add_argument("--cooperative", action="store_true", help="measure cooperative FTLC lowering")
     parser.add_argument("--no-fmad", action="store_true")
     args = parser.parse_args()
     args.out.mkdir(parents=True)

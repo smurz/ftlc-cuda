@@ -1,5 +1,6 @@
 """Build a PTX module from typed CUDA entry points and their FTLC bodies."""
 
+from .cooperative import schedule
 from .extensions import WORD_BYTES
 from .ir import KernelBody, function, parse_blocks
 from .loops import DEFAULT_UNROLL, UNROLL_WIDTHS, emit_block
@@ -10,7 +11,7 @@ ARCHITECTURES = ("sm_86", "sm_89", "sm_90", "sm_120")
 PTX_VERSION = {"sm_120": "8.7"}  # Blackwell requires a newer PTX ISA.
 
 
-def entry(ir, kernel, optimize_ptx, specialized, unroll):
+def entry(ir, kernel, optimize_ptx, specialized, unroll, cooperative):
     body = KernelBody(parse_blocks(function(ir, kernel.signature)), kernel.inputs)
     code = []
     for label, block in body.blocks.items():
@@ -20,6 +21,8 @@ def entry(ir, kernel, optimize_ptx, specialized, unroll):
         code = optimize(code)
     if specialized:
         code = version(code, specialized)
+    elif optimize_ptx and cooperative:
+        code = schedule(kernel, code)
     params = [f".param .{body.types[param.kind]} {param.symbol}"
               for param in kernel.inputs if not param.builtin]
     registers = [f".reg .{body.types[kind]} %v{name[1:]};" for name, kind in body.kinds.items()]
@@ -31,7 +34,8 @@ def entry(ir, kernel, optimize_ptx, specialized, unroll):
     return "\n".join([signature, "{", *("    " + line for line in instructions), "}"])
 
 
-def translate(ir, kernels, arch, optimize_ptx=True, specialize_zero=(), unroll=DEFAULT_UNROLL):
+def translate(ir, kernels, arch, optimize_ptx=True, specialize_zero=(),
+              unroll=DEFAULT_UNROLL, cooperative=False):
     if arch not in ARCHITECTURES or not kernels:
         raise ValueError("expected a supported architecture and at least one kernel")
     if unroll not in UNROLL_WIDTHS:
@@ -40,7 +44,7 @@ def translate(ir, kernels, arch, optimize_ptx=True, specialize_zero=(), unroll=D
     parts = [f".version {PTX_VERSION.get(arch, '7.8')}", f".target {arch}", ".address_size 64"]
     for kernel in kernels:
         try:
-            parts.append(entry(ir, kernel, optimize_ptx, selected.get(kernel.name), unroll))
+            parts.append(entry(ir, kernel, optimize_ptx, selected.get(kernel.name), unroll, cooperative))
         except (ValueError, KeyError, IndexError, OverflowError) as exc:
             raise ValueError(f"cannot lower {kernel.name}: {exc}") from exc
     return "\n".join(parts) + "\n"
