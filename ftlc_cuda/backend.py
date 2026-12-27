@@ -4,7 +4,7 @@ from .cooperative import schedule
 from .extensions import WORD_BYTES
 from .ir import KernelBody, function, parse_blocks
 from .loops import DEFAULT_UNROLL, UNROLL_WIDTHS, emit_block
-from .optimize import optimize
+from .optimize import optimize, stream_output
 from .specialize import guards, version
 
 ARCHITECTURES = ("sm_86", "sm_89", "sm_90", "sm_120")
@@ -24,6 +24,8 @@ def entry(ir, kernel, optimize_ptx, specialized, unroll, cooperative):
         code = version(code, specialized)
     elif optimize_ptx and cooperative:
         code, chosen = schedule(body, code)
+        if not chosen:
+            code = stream_output(body, code)
     params = [f".param .{body.types[param.kind]} {param.symbol}"
               for param in kernel.inputs if not param.builtin]
     registers = [f".reg .{body.types[kind]} %v{name[1:]};" for name, kind in body.kinds.items()]

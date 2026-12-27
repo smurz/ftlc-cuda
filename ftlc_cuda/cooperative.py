@@ -2,13 +2,16 @@
 
 import re
 
+from .matvec import matvec
 from .patterns import HISTOGRAM, INCLUSIVE_SCAN, NORMALIZE_EXP, SPARSE_DOT, TRANSPOSE
+from .reduction_rules import MATVEC, REVERSE, ROW_MAX, ROW_NORM, STRIDED_SUM
+from .reductions import reverse_tile, row_max, row_norm, strided_sum
 from .warp import inclusive_scan, normalize_exp, sparse_dot
 
 # Each CTA can own a private, zero-initialized counter table in 8 KiB.
 TABLE_CAPACITY = 2048
 MIN_SAMPLES = 8192  # At small counts direct global updates avoid the merge overhead.
-SHORT_GROUP = 16  # Amortize one table over multiple input elements per lane.
+SHORT_GROUP = 8  # Amortize one table over multiple input elements per lane.
 LONG_GROUP = 128  # Coarsen further when many CTAs can still run concurrently.
 GROUP_THRESHOLD = 1 << 18  # Samples at which to switch to the higher amortization.
 GATHER = 8  # Interleave independent input loads before hitting the shared table.
@@ -53,17 +56,20 @@ def histogram():
     table_ready:
         bar.sync 0;
         add.u32 %u_i, %u_first, %u_thread;
+        mul.lo.u32 %u_span, %u_threads, {GATHER};
     count_loop:
         setp.ge.u32 %p_done, %u_i, %u_stop;
         @%p_done bra merge_table;
+        add.u32 %u_end, %u_i, %u_span;
+        sub.u32 %u_last, %u_end, %u_threads;
+        setp.ge.u32 %p_tail, %u_last, %u_stop;
+        @%p_tail bra count_tail;
     """
     for i in range(GATHER):
         yield f"""
         mad.lo.u32 %u_index{i}, %u_threads, {i}, %u_i;
-        setp.lt.u32 %p_live{i}, %u_index{i}, %u_stop;
         mad.wide.u32 %a_at{i}, %u_index{i}, 4, %a_src;
-        mov.u32 %u_key{i}, %u_size;
-        @%p_live{i} ld.global.u32 %u_key{i}, [%a_at{i}];
+        ld.global.u32 %u_key{i}, [%a_at{i}];
         """
     for i in range(GATHER):
         yield f"""
@@ -71,9 +77,18 @@ def histogram():
         mad.lo.u32 %u_addr, %u_key{i}, 4, %u_table;
         @%p_valid red.shared.add.u32 [%u_addr], 1;
         """
-    yield f"""
-        mad.lo.u32 %u_i, %u_threads, {GATHER}, %u_i;
+    yield """
+        mov.u32 %u_i, %u_end;
         bra count_loop;
+    count_tail:
+        mad.wide.u32 %a_at, %u_i, 4, %a_src;
+        ld.global.u32 %u_key, [%a_at];
+        setp.lt.u32 %p_valid, %u_key, %u_size;
+        mad.lo.u32 %u_addr, %u_key, 4, %u_table;
+        @%p_valid red.shared.add.u32 [%u_addr], 1;
+        add.u32 %u_i, %u_i, %u_threads;
+        setp.lt.u32 %p_live, %u_i, %u_stop;
+        @%p_live bra count_tail;
     merge_table:
         bar.sync 0;
         mov.u32 %u_bin, %u_thread;
@@ -131,7 +146,9 @@ def transpose():
 def schedule(body, code):
     for pattern, emit in ((HISTOGRAM, histogram), (SPARSE_DOT, sparse_dot),
                           (NORMALIZE_EXP, normalize_exp), (TRANSPOSE, transpose),
-                          (INCLUSIVE_SCAN, inclusive_scan)):
+                          (INCLUSIVE_SCAN, inclusive_scan), (REVERSE, reverse_tile),
+                          (STRIDED_SUM, strided_sum), (ROW_NORM, row_norm), (ROW_MAX, row_max),
+                          (MATVEC, matvec)):
         args = pattern.bind(body)
         if args:
             return version(pattern, args, emit, code), emit.__name__

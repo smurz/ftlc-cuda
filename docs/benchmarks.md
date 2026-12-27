@@ -20,13 +20,44 @@ directory must be new. The tool saves commands, compiler diagnostics, source
 and binary digests and one build duration per image. Use `--unroll 1` to
 disable loop expansion, or `--sources csr_spmv` for a single module.
 
-The second command runs complete compiler CLI processes in a local temporary
+The timing command runs complete compiler CLI processes in a local temporary
 directory. It warms up each file, then changes file order and alternates
 compiler order in successive passes. It times source to CUBIN, including
 process startup, input verification, frontend, PTX generation and assembly.
 A changed binary on a repeated invocation aborts the measurement. The
 reported total is the median of paired sums over the source files.
 Use `--no-fmad` for the separate NVCC configuration without contraction.
+
+### Batch compilation
+
+```bash
+python3 -B tools/check_toolchain.py --out artifacts/cubins05 --arch sm_89 --cooperative --nvcc-guard
+python3 -B tools/verify_build.py artifacts/cubins05 --arch sm_89 --nvcc-guard
+python3 -B tools/time_compile.py --batch --cooperative --arch sm_89 --pairs 6 --out artifacts/times05
+python3 -B tools/verify_timing.py artifacts/times05 --build artifacts/cubins05
+```
+
+Batch mode measures one CLI invocation per compiler over the same 17
+independent CUDA files. Each invocation creates 17 CUBINs. Both compilers
+use `-O3` and one serial process at a time. The working directories are
+fresh and source files are staged before starting the clock. FTLC includes
+Python startup and validation of the executable. NVCC uses its native
+multi-input command. Neither compiler reuses a previously compiled module.
+
+Each compiler first establishes its own per-file image hashes outside
+the timed runs. A batch warm-up then precedes six measured rounds.
+A deterministic shuffle sets the file order for both compilers each round.
+Three rounds start with NVCC and three with FTLC. Each clock stops at
+process exit. The harness verifies every output against the corresponding
+per-file hash after stopping the clock.
+
+The score is the median of the six paired wall-time ratios (NVCC / FTLC).
+The 0.5 target is at least 5x. The verifier recomputes the score from the
+raw observations, checks the order and flags, and compares all FTLC images
+to the build used for the GPU tests. The NVCC runtime reference uses its
+stock device flags with resource reporting. Its files are verified separately.
+A batch score describes a complete build of the corpus. Use the single-file
+protocol above to estimate the cost of compiling just one modified file.
 
 ### Cooperative mode
 
@@ -35,7 +66,7 @@ Add `--cooperative` to both `tools/check_toolchain.py` and
 Keep the same NVCC flags. Start a new output directory for this build.
 The generated entry includes the ordinary scalar lowering and guards for
 unsupported dimensions. Inspect the entry count in each FTLC build log.
-See [the cooperative results](cooperative-results.md) for the exact flags,
+See [the 0.5 evaluation](optimization-05.md) for the exact flags,
 input restrictions and two-run confirmation procedure.
 
 ## Verify before timing

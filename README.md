@@ -6,52 +6,56 @@ FTLC 0.4.26, translates the optimized text IR to PTX and optionally runs
 NVIDIA `ptxas` to produce a CUBIN. Each kernel has its original name and
 argument order. The generated host adapter is never run.
 
-**New in 0.4.0** &mdash; `--cooperative` selects five schedules from FTLC's
-typed control flow and data dependencies. The compiler can recognize equivalent
-kernels written with early returns, local variables or inlined helpers.
-[Check what matched and see the limits](docs/ir-scheduling.md).
+**New in 0.5.0** &mdash; [compile several files in one command](#compile-a-batch)
+and opt into ten schedules recognized from typed FTLC IR. New schedules
+cover grid-stride sums, squared row norms, row maxima, block reversal and
+square matrix-vector products. [See the evaluation and limits](docs/optimization-05.md).
 
 ## Performance vs NVCC
 
-**Compilation (0.4.0)** of all 17 examples took a median of **2.408 s** with
-`ftlc-cuda --cooperative` and **5.142 s** with NVCC. The median paired speedup was
-**2.117×**. FTLC was faster in 102 of 102 file pairs. We timed six passes
-after warm-up, alternating compiler order on Linux under WSL. Both used
-`-O3` and targeted `sm_89` with CUDA Toolkit 13.4.2. Times include process
-startup and assembly from CUDA source to CUBIN.
+**Compilation** of all 17 example files to CUBIN used CUDA Toolkit
+13.4.2, `-O3` and `sm_89` on Linux under WSL. Both tools ran serially,
+with the same invocation count and no reuse of compiled outputs. The
+speedup is the median of six paired wall-time ratios after warm-up.
 
-**GPU execution (0.3.0)** on one RTX 4080 Laptop GPU showed geometric mean
-speedups of **1.1768× and 1.1787×** with `--cooperative` over stock NVCC.
-Each run covered 30 kernels at three sizes. All 99 cases per run passed
-correctness checks. The median case was close to parity.
+| Build mode | NVCC median | FTLC median | Paired speedup |
+| --- | ---: | ---: | ---: |
+| One batch of 17 files | 5.883 s | 1.006 s | **5.687×** |
+| 17 separate invocations | 6.173 s | 3.139 s | 1.975× |
+
+Batch mode shares Python startup and compiler verification across files.
+Both measurements use `--cooperative`. For isolated edits, use the
+[per-file results](docs/optimization-05.md#compilation-results).
+
+**GPU execution** on one RTX 4080 Laptop GPU reached **1.25985× and
+1.25989×** over stock NVCC. The metric is a geometric mean across 30
+kernels and three input sizes. All 99 cases per run passed the same
+correctness checks as in 0.4.0. The typical case stayed close to parity.
 
 | Input seed | Pairs per case | Edge | Small | Large | Median case | FTLC faster |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 780329 | 18 | 1.1192× | 1.1270× | 1.2920× | 1.0008× | 56/99 |
-| 501928 | 24 | 1.1194× | 1.1287× | 1.2961× | 1.0006× | 60/99 |
+| 355613 | 18 | 1.1248× | 1.1473× | 1.5497× | 1.0051× | 65/99 |
+| 690379 | 24 | 1.1286× | 1.1451× | 1.5474× | 1.0071× | 66/99 |
 
-The opt-in schedules changed how five kernels split the work across GPU
-threads. Their gains depend on input size. Excluding the large histogram
-lowers the overall means to 1.1395× and 1.1413×.
-
-| Kernel and input | NVCC (µs) | FTLC (µs) | Speedup |
+| Kernel and input | NVCC (µs) | FTLC (µs) | Paired speedup |
 | --- | ---: | ---: | ---: |
-| Histogram, large | 396.224 | 19.086 | 20.752× |
-| Softmax, large | 288.358 | 31.046 | 9.277× |
-| Transpose, large | 81.294 | 25.767 | 3.136× |
-| Inclusive block scan, large | 57.512 | 40.056 | 1.435× |
-| CSR matrix-vector product, large | 248.936 | 201.456 | 1.249× |
-| Histogram, edge | 1.712 | 1.792 | 0.955× |
+| Histogram, large | 395.704 | 19.230 | 20.602× |
+| Softmax, large | 285.720 | 29.638 | 9.654× |
+| Grid-stride sums, large | 38.728 | 10.200 | 3.784× |
+| Transpose, large | 91.976 | 28.072 | 3.271× |
+| Squared row norms, large | 28.982 | 11.413 | 2.536× |
+| Dense matrix-vector product, large | 11.560 | 6.448 | 1.790× |
+| Inclusive block scan, large | 57.048 | 36.016 | 1.584× |
+| Row maxima, large | 15.528 | 11.341 | 1.373× |
+| CSR matrix-vector product, large | 239.608 | 193.232 | 1.243× |
+| Block reversal, large | 19.838 | 19.896 | 0.990× |
+| Histogram, edge | 1.912 | 2.231 | 0.958× |
 
-Kernel times are medians for seed 780329. Speedups use paired NVCC / FTLC
-ratios, so they can differ from the ratios of the displayed medians.
-The GPU runs used separate NVCC builds with the default optimization flags
-and `-Xptxas=-v` for resource reporting.
-
-Version 0.4.0 reproduced all 17 measured FTLC CUBINs byte for byte on
-`sm_89`. The new source variants have no GPU timings yet. See the
-[GPU results and reproduction steps](docs/cooperative-results.md) and
-[0.4.0 offline checks](docs/ir-scheduling.md#verification).
+Times are per-launch medians for seed 355613. Speedups use the median
+of paired NVCC / FTLC ratios, which can differ from the ratio of medians.
+These are warm CUDA Graph replays of 64 launches with cache reuse.
+Removing the large histogram lowers the means to 1.2209× and 1.2206×.
+[Reproduce the measurements](docs/optimization-05.md#verification).
 
 ## Build a kernel
 
@@ -81,6 +85,21 @@ replace `python3 -m ftlc_cuda` with `ftlc-cuda`.
 address folding, mask rematerialization and predicate reuse. FTLC always
 uses `-O3`. Use `--ftlc PATH` and `--ptxas PATH` to override the environment.
 
+## Compile a batch
+
+Pass independent CUDA files together to share Python startup and the verified
+FTLC executable. Compilation stays serial. Every source gets a fresh frontend
+invocation and its own output file. No compiled results are cached.
+
+```bash
+python3 -m ftlc_cuda --batch --cooperative -arch=sm_89 examples/*.cu -o artifacts/images
+```
+
+Choose a new directory under an existing parent. The compiler publishes it
+only after the entire batch succeeds. Source stems must be unique. Add
+`--ptx` to emit PTX instead of CUBINs. Use single-file mode for `--keep`,
+`--optimize-ptx` and explicit `--specialize-zero` guards.
+
 ## Cooperative scheduling
 
 ```bash
@@ -95,11 +114,14 @@ sums. Use the ordinary compiler when source order or exceptional values matter.
 The compiler recognizes a small set of complete computations. It can tile a
 transpose, combine histogram counts in shared memory, distribute sparse dot
 products and stable softmax across lanes, and use warp shuffles for inclusive
-scan. The argument list and launch dimensions stay the same. The code retains
-a scalar route for unsupported shapes. An unmatched computation or explicitly
-versioned entry keeps its regular lowering. With `-v` the compiler prints
-the count and each selected rule, for example
-`cooperative schedule csr_spmv -> sparse_dot`. A runtime guard can still
+scan. Version 0.5 adds grid-stride sums, squared row norms, row maxima,
+block reversal and square matrix-vector products. It also uses L2 eviction hints for selected maps with
+multiple reads and one write. The argument list and launch dimensions stay
+the same. Unsupported shapes use the scalar code. Explicit guards take
+precedence over cooperative scheduling. With `-v` the compiler prints
+the count and each selected rule, such as
+`cooperative schedule csr_spmv -> sparse_dot`. Cache hints alone do not
+count as a scheduled entry. A runtime guard can still
 route a launch to the scalar path.
 
 ## Guarded specialization

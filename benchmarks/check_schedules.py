@@ -15,6 +15,12 @@ from .run import image
 FILL = -9999.0  # Distinguish skipped writes from valid zero outputs.
 SEED = 0xADA  # Reproducible fixtures separate from timed runs.
 THREADS = 256  # Maximum supported by the scan example.
+EXTRA_WIDTHS = (47, 48, 49)  # Cross the softmax dispatch boundary.
+PARTIAL_WIDTH = 33  # Leave several final rows outside the grid.
+# Check the one-thread tree path just below, on and above each width boundary.
+TREE_WIDTHS = (31, 32, 33, 39, 40, 41)
+TREE_ROWS = 513  # Include an incomplete third block.
+PIPELINE = 16  # Test the streaming loop at a full chunk and both neighboring counts.
 
 
 def fixtures():
@@ -40,9 +46,11 @@ def fixtures():
         yield Case("block_scan", "block_scan", "block_scan", (x, blank(len(x)), len(x)),
                    1, expected, (3, 1, 1), (threads, 1, 1))
 
-    for width in (1, 3, 16, 31, 32, 33, 45, 63, 64, 65, 97):
+    for width in (1, 3, 16, 31, 32, 33, 45, 63, 64, 65, 97, *EXTRA_WIDTHS):
         rows = 137
-        x = rng.uniform(-5, 5, (rows, width)).astype(np.float32)
+        # Isolate extra widths so the original fixtures keep their exact inputs.
+        source = np.random.default_rng(SEED + width) if width in EXTRA_WIDTHS else rng
+        x = source.uniform(-5, 5, (rows, width)).astype(np.float32)
         exp = np.exp(x.astype(np.float64))
         expected = (exp / exp.sum(1, keepdims=True)).astype(np.float32)
         yield Case("softmax", "softmax", "softmax", (x.ravel(), blank(x.size), rows, width), 1,
@@ -70,6 +78,54 @@ def fixtures():
         start = np.full(size, np.iinfo(np.uint32).max - 1, dtype=np.uint32)
         yield Case("histogram", "histogram", "histogram", (keys, count, start, size), 2,
                    totals, (blocks, 1, 1), (threads, 1, 1), additive=True)
+
+    yield from reduction_fixtures(floats, blank)
+
+    # Half-block cutoff, full tiles, incomplete warps, partial and multiple blocks.
+    shapes = ((16, 32, 1), (17, 32, 1), (31, 32, 1), (32, 32, 1), (33, 64, 1),
+              (63, 63, 1), (64, 96, 1), (128, THREADS, 1), (129, THREADS, 1),
+              (255, THREADS, 1), (256, THREADS, 1), (257, THREADS, 1), (257, THREADS, 2))
+    for n, threads, blocks in shapes:
+        matrix = floats(n * n).reshape(n, n)
+        vector = floats(n)
+        expected = (matrix.astype(np.float64) @ vector).astype(np.float32)
+        expected[threads * blocks:] = FILL
+        yield Case("matvec", "matrix", "matvec", (matrix.ravel(), vector, blank(n), n), 2,
+                   expected, (blocks, 1, 1), (threads, 1, 1))
+
+
+def reduction_fixtures(floats, blank):
+    # Empty lanes and incomplete final chunks on both sides of the unroll boundary.
+    threads, blocks = 61, 3
+    stride = threads * blocks
+    chunk = PIPELINE * stride
+    for n in (1, stride - 1, stride, stride + 1, chunk - stride, chunk, chunk + stride + 1):
+        x = floats(n)
+        padded = np.pad(x, (0, (-n) % stride))
+        expected = padded.reshape(-1, stride).sum(axis=0, dtype=np.float64).astype(np.float32)
+        yield Case("grid_stride", "grid_stride", "partial_sums", (x, blank(stride), n), 1,
+                   expected, (blocks, 1, 1), (threads, 1, 1))
+
+    for n in (1, THREADS - 1, THREADS, THREADS + 1, 3 * THREADS - 1):
+        x = floats(n)
+        padded = np.pad(x, (0, (-n) % THREADS))
+        expected = padded.reshape(-1, THREADS)[:, ::-1].flatten()[:n]
+        yield Case("block_reverse", "block_reverse", "block_reverse",
+                   (x, blank(n), n), 1, expected, (ceildiv(n, THREADS), 1, 1))
+
+    # Vary both sides of the short-row cutoff and check an unlaunched suffix.
+    for width, rows, threads in ((3, 1, 32), (33, 31, THREADS), (64, 32, THREADS),
+                                 (1, 4096, 64), (7, 4095, 64), (16, 4097, 96),
+                                 (31, 4201, 63), (32, 4201, 128), (33, 4567, 64),
+                                 (63, 4321, 32), (64, 4321, 32), (65, 4321, 32),
+                                 *((w, TREE_ROWS, THREADS) for w in TREE_WIDTHS)):
+        x = floats(rows * width).reshape(rows, width)
+        blocks = rows // threads if width == PARTIAL_WIDTH and rows > threads else ceildiv(rows, threads)
+        norm = (x * x).sum(axis=1, dtype=np.float64).astype(np.float32)
+        for name, expected in (("row_norm2", norm), ("row_max", x.max(axis=1))):
+            expected[threads * blocks:] = FILL
+            yield Case(name, "rows", name, (x.ravel(), blank(rows), rows, width),
+                       1, expected, (blocks, 1, 1), (threads, 1, 1))
 
 
 def check(driver, case, build):

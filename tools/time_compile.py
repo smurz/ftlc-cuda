@@ -34,7 +34,7 @@ def sample(work, env, command, dest):
     return dict(ms=ms, sha256=digest(dest), log=process.stdout.decode(errors="replace"))
 
 
-def benchmark(args, work, log):
+def prepare(args, work):
     sources = sorted((ROOT / "examples").glob("*.cu"))
     if not sources or args.pairs <= 0 or args.pairs % 2:
         raise ValueError("expected examples and a positive even pair count")
@@ -55,7 +55,13 @@ def benchmark(args, work, log):
     metadata = dict(nvcc=version, python=sys.version, tools=tools, arch=args.arch, pairs=args.pairs,
                     sources={f.name: digest(f) for f in sources}, ftlc=digest(work / "ftlc"),
                     package={f.name: digest(f) for f in (work / "ftlc_cuda").iterdir() if f.is_file()})
+    metadata["batch"] = args.batch
     (args.out / "config.json").write_text(json.dumps(metadata, indent=2))
+    return sources, env, tools
+
+
+def benchmark(args, work, log):
+    sources, env, tools = prepare(args, work)
     rng = random.Random(ORDER_SEED)
     images, runs = {}, {f.name: [] for f in sources}
     for i in range(-1, args.pairs):
@@ -76,29 +82,87 @@ def benchmark(args, work, log):
     return runs
 
 
+def batch_benchmark(args, work, log):
+    """One process per compiler per pass. Warm up against per-file images."""
+    sources, env, tools = prepare(args, work)
+    arch = "-arch=" + args.arch
+    expected = {}
+    for source in sources:
+        for key, tool in tools.items():
+            dest = work / (key + ".cubin")
+            row = sample(work, env, [*tool, arch, source.name, "-o", dest.name], dest)
+            expected[key, source.name] = row["sha256"]
+            print(json.dumps(dict(file=source.name, tool=key, **row)), file=log, flush=True)
+
+    rng = random.Random(ORDER_SEED)
+    runs = []
+    for i in range(-1, args.pairs):
+        rng.shuffle(sources)
+        elapsed = {}
+        for key in (list(tools) if i % 2 == 0 else list(reversed(tools))):
+            # NVCC writes one CUBIN per source in the current directory.
+            folder = work / f"{key}-{i}"
+            folder.mkdir()
+            names = [source.name for source in sources]
+            for name in names:
+                shutil.copyfile(work / name, folder / name)
+            if key == "ftlc":
+                # Import the already warmed package from the common parent.
+                env_tool = dict(env, PYTHONPATH=str(work))
+                options, output = ["--batch", "-o", "images"], folder / "images"
+            else:
+                env_tool = env
+                options, output = [], folder
+            command = [*tools[key], arch, *options, *names]
+            start = perf_counter()
+            proc = subprocess.run(command, cwd=folder, env=env_tool, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+            ms = (perf_counter() - start) * MS_PER_SECOND
+            images = {f.name: digest(f) for f in output.glob("*.cubin")}
+            print(json.dumps(dict(pair=i, tool=key, command=command, ms=ms, images=images,
+                                  log=proc.stdout.decode(errors="replace"))), file=log, flush=True)
+            reference = {f.stem + ".cubin": expected[key, f.name] for f in sources}
+            if proc.returncode or images != reference or not isfinite(ms) or ms <= 0:
+                raise ValueError(f"failed or changed {key} batch {i}, see samples.jsonl")
+            elapsed[key] = ms
+        print("warm-up" if i < 0 else f"pair {i}", elapsed, flush=True)
+        if i >= 0:
+            runs.append(elapsed)
+    speedups = [r["nvcc"] / r["ftlc"] for r in runs]
+    return dict(median_ms={k: median(r[k] for r in runs) for k in tools},
+                paired_total=median(speedups), files=len(sources), speedups=speedups)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--arch", default="sm_89")
     parser.add_argument("--pairs", type=int, default=DEFAULT_PAIRS)
     parser.add_argument("--cooperative", action="store_true", help="measure cooperative FTLC lowering")
+    parser.add_argument("--batch", action="store_true", help="one serial multi-source command per compiler")
     parser.add_argument("--no-fmad", action="store_true")
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as temp, (args.out / "samples.jsonl").open("x") as file:
-        runs = benchmark(args, Path(temp), file)
+        if args.batch:
+            result = batch_benchmark(args, Path(temp), file)
+        else:
+            result = file_summary(benchmark(args, Path(temp), file))
+    (args.out / "summary.json").write_text(json.dumps(result, indent=2))
+    print(result)
+
+
+def file_summary(runs):
     ratios = []
     for name, rows in runs.items():
         ratio = median(r["nvcc"] / r["ftlc"] for r in rows)
         ratios.append(ratio)
         print(name, f"{ratio:.3f}x")
-    totals = {key: [sum(rows[i][key] for rows in runs.values()) for i in range(args.pairs)]
+    totals = {key: [sum(r[key] for r in pair) for pair in zip(*runs.values(), strict=True)]
               for key in ("nvcc", "ftlc")}
     combined = median(a/b for a, b in zip(totals["nvcc"], totals["ftlc"], strict=True))
-    result = dict(median_ms={k: median(t) for k, t in totals.items()}, paired_total=combined,
-                  file_geomean=geometric_mean(ratios), files=len(ratios))
-    (args.out / "summary.json").write_text(json.dumps(result, indent=2))
-    print(result)
+    return dict(median_ms={k: median(t) for k, t in totals.items()}, paired_total=combined,
+                file_geomean=geometric_mean(ratios), files=len(ratios))
 
 
 if __name__ == "__main__":

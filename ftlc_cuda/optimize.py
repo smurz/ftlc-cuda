@@ -54,6 +54,31 @@ def reuse_predicates(lines):
         previous = match[1] if match else None
 
 
+def stream_output(body, code):
+    """Prefer retaining inputs for acyclic maps with several reads and one write."""
+    visited = set()
+    for label in body.blocks:
+        if not body.predecessors[label].issubset(visited):
+            return code
+        visited.add(label)
+    reads = [i for i, line in enumerate(code) if line.startswith("ld.global.")]
+    writes = [i for i, line in enumerate(code) if line.startswith("st.global.")]
+    # A third stream can evict two reusable input streams from L2 on Ada.
+    if len(reads) < 2 or len(writes) != 1:
+        return code
+    targets = writes.copy()
+    # Keep a conditionally fetched payload in cache ahead of its dense mask.
+    if any(line.startswith("setp.") and ".f32 " in line for line in code[reads[0]:reads[1]]):
+        targets.append(reads[0])
+    hinted = code.copy()
+    for index in targets:
+        op, args = code[index].removesuffix(";").split(" ", 1)
+        opcode = op.replace(".global.", ".global.L2::cache_hint.")
+        hinted[index] = f"{opcode} {args}, %stream_policy;"
+    hint = "createpolicy.fractional.L2::evict_first.b64 %stream_policy, 1.0;"
+    return [".reg .b64 %stream_policy;", hinted[0], hint, *hinted[1:]]
+
+
 def optimize(lines):
     assignments = Counter(m[1] for line in lines if (m := DEST.match(line)))
     addresses = lower_addresses(lines, assignments)

@@ -1,0 +1,176 @@
+"""Guarded PTX for streaming sums, dense row reductions and tile reversal."""
+
+from .intrinsics import f32
+from .reduction_rules import REVERSE_SIZE
+from .warp import DENSE_GROUP, DENSE_LIMIT, WARP, advance, reduce_warp, row_grid
+
+# Pipeline independent reads without exceeding the register budget.
+STREAM_DEPTH = 16
+TAIL_DEPTH = 8  # Keep predicated loads within a small register window.
+INDEX_LIMIT = (1 << 31) - 1  # Reserve the upper half for the final speculative index.
+MIN_DENSE_ROWS = 4096  # Avoid serializing several rows per group on small grids.
+PREFETCH_WIDTH = WARP + DENSE_GROUP  # One full warp of values plus a short predicated tail.
+
+
+def reverse_tile():
+    # Disjoint inputs let a lane read its reflected partner without a barrier.
+    yield f"""
+        setp.ne.u32 %p_bad, %u_threads, {REVERSE_SIZE};
+        @%p_bad bra.uni ftlc_scalar;
+        mad.lo.u32 %u_i, %u_block, %u_threads, %u_thread;
+        setp.ge.u32 %p_out, %u_i, %u_count;
+        @%p_out ret;
+        xor.b32 %u_j, %u_i, {REVERSE_SIZE-1};
+        setp.lt.u32 %p_live, %u_j, %u_count;
+        mad.wide.u32 %a_in, %u_j, 4, %a_src;
+        mov.b32 %u_val, 0;
+        @%p_live ld.global.b32 %u_val, [%a_in];
+        mad.wide.u32 %a_out, %u_i, 4, %a_dst;
+        st.global.b32 [%a_out], %u_val;
+        ret;
+    """
+
+
+def strided_sum():
+    # Keep the source's addition order. Bound the lookahead before 32-bit indexing.
+    yield f"""
+        mul.hi.u32 %u_high, %u_blocks, %u_threads;
+        setp.ne.u32 %p_bad, %u_high, 0;
+        @%p_bad bra.uni ftlc_scalar;
+        mul.lo.u32 %u_stride, %u_blocks, %u_threads;
+        setp.gt.u32 %p_bad, %u_stride, {INDEX_LIMIT // STREAM_DEPTH};
+        @%p_bad bra.uni ftlc_scalar;
+        setp.gt.u32 %p_bad, %u_count, {INDEX_LIMIT};
+        @%p_bad bra.uni ftlc_scalar;
+        mul.lo.u32 %u_step, %u_stride, {STREAM_DEPTH};
+        mad.lo.u32 %u_i, %u_block, %u_threads, %u_thread;
+        mad.wide.u32 %a_out, %u_i, 4, %a_dst;
+        mov.f32 %f_total, 0f00000000;
+        setp.gt.u32 %p_many, %u_count, %u_stride;
+        @%p_many bra.uni stream_loop;
+        setp.lt.u32 %p_first, %u_i, %u_count;
+        mad.wide.u32 %a_first, %u_i, 4, %a_src;
+        @%p_first ld.global.f32 %f_total, [%a_first];
+        st.global.f32 [%a_out], %f_total;
+        ret;
+    stream_loop:
+        add.u32 %u_next, %u_i, %u_step;
+        sub.u32 %u_last, %u_next, %u_stride;
+        setp.ge.u32 %p_tail, %u_last, %u_count;
+        @%p_tail bra stream_tail;
+    """
+    yield from stream_chunk(STREAM_DEPTH, False)
+    yield """
+        mov.u32 %u_i, %u_next;
+        bra stream_loop;
+    stream_tail:
+        setp.ge.u32 %p_empty, %u_i, %u_count;
+        @%p_empty bra stream_done;
+    """
+    yield from stream_chunk(TAIL_DEPTH, True)
+    yield f"""
+        mad.lo.u32 %u_i, %u_stride, {TAIL_DEPTH}, %u_i;
+        bra stream_tail;
+    stream_done:
+        st.global.f32 [%a_out], %f_total;
+        ret;
+    """
+
+
+def stream_chunk(depth, tail):
+    # Check the last index once for a full group. Predicate individual tail reads.
+    for i in range(depth):
+        yield f"mad.lo.u32 %u_idx{i}, %u_stride, {i}, %u_i;"
+        if tail:
+            yield f"setp.lt.u32 %p_live{i}, %u_idx{i}, %u_count;"
+        yield f"mad.wide.u32 %a_at{i}, %u_idx{i}, 4, %a_src;"
+        guard = f"@%p_live{i} " if tail else ""
+        yield f"{guard}ld.global.f32 %f_x{i}, [%a_at{i}];"
+    for i in range(depth):
+        guard = f"@%p_live{i} " if tail else ""
+        yield f"{guard}add.rn.f32 %f_total, %f_total, %f_x{i};"
+
+
+def row_norm():
+    yield from dense_row(True)
+
+
+def row_max():
+    yield from dense_row(False)
+
+
+def prefetched_row(square, neutral, op):
+    # Medium grids favor one row per thread. Overlap reads, then reduce as a tree.
+    yield f"""
+        setp.lt.u32 %p_short, %u_width, {WARP};
+        @%p_short bra.uni ftlc_scalar;
+        setp.gt.u32 %p_wide, %u_width, {PREFETCH_WIDTH};
+        @%p_wide bra.uni ftlc_scalar;
+        mad.lo.u32 %u_row, %u_block, %u_threads, %u_thread;
+        setp.ge.u32 %p_exit, %u_row, %u_rows;
+        @%p_exit ret;
+        mul.lo.u32 %u_base, %u_row, %u_width;
+    """
+    for i in range(PREFETCH_WIDTH):
+        guard = ""
+        if i >= WARP:
+            yield f"mov.f32 %f_v{i}, {neutral};"
+            yield f"setp.gt.u32 %p_live, %u_width, {i};"
+            guard = "@%p_live "
+        yield f"add.u32 %u_k, %u_base, {i};"
+        yield "mad.wide.u32 %a_in, %u_k, 4, %a_src;"
+        yield f"{guard}ld.global.f32 %f_v{i}, [%a_in];"
+    if square:
+        for i in range(PREFETCH_WIDTH):
+            yield f"mul.rn.f32 %f_v{i}, %f_v{i}, %f_v{i};"
+    step = 1
+    while step < PREFETCH_WIDTH:
+        for i in range(0, PREFETCH_WIDTH - step, step * 2):
+            yield f"{op} %f_v{i}, %f_v{i}, %f_v{i+step};"
+        step *= 2
+    yield """
+        mad.wide.u32 %a_out, %u_row, 4, %a_dst;
+        st.global.f32 [%a_out], %f_v0;
+        ret;
+    """
+
+
+def dense_row(square):
+    neutral = f32("0") if square else f32("-inf")
+    op = "add.rn.f32" if square else "max.f32"
+    yield f"""
+        shr.u32 %u_groups, %u_threads, {DENSE_GROUP.bit_length()-1};
+        setp.gt.u32 %p_multi, %u_rows, %u_groups;
+        setp.lt.and.u32 %p_bad, %u_rows, {MIN_DENSE_ROWS}, %p_multi;
+        @!%p_bad bra.uni grouped_row;
+    """
+    yield from prefetched_row(square, neutral, op)
+    yield f"""
+    grouped_row:
+        setp.gt.u32 %p_bad, %u_width, {DENSE_LIMIT};
+        @%p_bad bra.uni ftlc_scalar;
+        setp.eq.u32 %p_bad, %u_width, 0;
+        @%p_bad bra.uni ftlc_scalar;
+    """
+    yield from row_grid(DENSE_GROUP)
+    yield f"mov.f32 %f_total, {neutral};"
+    for i in range(DENSE_LIMIT // DENSE_GROUP):
+        yield f"""
+        add.u32 %u_col{i}, %u_lane, {i * DENSE_GROUP};
+        setp.lt.u32 %p_live{i}, %u_col{i}, %u_width;
+        mad.lo.u32 %u_idx{i}, %u_row, %u_width, %u_col{i};
+        mad.wide.u32 %a_in{i}, %u_idx{i}, 4, %a_src;
+        mov.f32 %f_x{i}, {neutral};
+        @%p_live{i} ld.global.f32 %f_x{i}, [%a_in{i}];
+        """
+    for i in range(DENSE_LIMIT // DENSE_GROUP):
+        if square:
+            yield f"mul.rn.f32 %f_x{i}, %f_x{i}, %f_x{i};"
+        yield f"{op} %f_total, %f_total, %f_x{i};"
+    yield from reduce_warp(op, "%f_total", DENSE_GROUP)
+    yield """
+        setp.eq.u32 %p_writer, %u_lane, 0;
+        mad.wide.u32 %a_out, %u_row, 4, %a_dst;
+        @%p_writer st.global.f32 [%a_out], %f_total;
+    """
+    yield advance()

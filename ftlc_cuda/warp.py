@@ -6,9 +6,11 @@ from .intrinsics import FULL_MASK, f32
 
 WARP = 32
 DENSE_GROUP = 8  # Share a row among a power-of-two subset of a warp.
+NARROW_LIMIT = 48  # Use six fragments per lane before switching to the wider path.
+SCAN_THREADS = 256  # Eight partial sums cover the supported scan tile.
 DENSE_LIMIT = 64  # Bound the number of live fragments per lane.
-SPARSE_GROUP = WARP  # Each lane caches the bounds for one row of its warp.
-PREFETCH = 4  # Pipeline independent column indices and weights before indirect gathers.
+SPARSE_GROUP = 16  # Two rows per warp overlap independent sparse gathers.
+PREFETCH = 8  # Keep 128 elements per group iteration while halving the group size.
 
 
 def row_grid(group=WARP, cache_offsets=False):
@@ -31,7 +33,8 @@ def row_grid(group=WARP, cache_offsets=False):
     """
     if cache_offsets:
         # The original grid assigns at most one output to each lane.
-        yield """
+        # Index shuffles select lanes by their absolute position in the warp.
+        yield f"""
         mad.lo.u32 %u_owned, %u_lane, %u_warps, %u_row;
         setp.lt.u32 %p_have, %u_owned, %u_rows;
         mad.wide.u32 %a_at, %u_owned, 4, %a_offsets;
@@ -39,7 +42,7 @@ def row_grid(group=WARP, cache_offsets=False):
         mov.u32 %u_hi, 0;
         @%p_have ld.global.u32 %u_lo, [%a_at];
         @%p_have ld.global.u32 %u_hi, [%a_at+4];
-        mov.u32 %u_owner, 0;
+        and.b32 %u_owner, %u_thread, {WARP-group};
         """
     yield """
     next_row:
@@ -64,9 +67,9 @@ def reduce_warp(op, reg, group=WARP):
         distance //= 2
 
 
-def scan_warp(reg):
+def scan_warp(reg, size=WARP):
     offset = 1
-    while offset < WARP:
+    while offset < size:
         yield f"shfl.sync.up.b32 %f_peer|%p_add, {reg}, {offset}, 0, {FULL_MASK};"
         yield f"@%p_add add.rn.f32 {reg}, {reg}, %f_peer;"
         offset *= 2
@@ -74,8 +77,10 @@ def scan_warp(reg):
 
 def inclusive_scan():
     # One partial sum per full warp. Each warp scans the same table after the barrier.
-    yield f".shared .align 4 .f32 ftlc_totals[{WARP}];"
+    yield f".shared .align 4 .f32 ftlc_totals[{SCAN_THREADS // WARP}];"
     yield f"""
+        setp.gt.u32 %p_bad, %u_threads, {SCAN_THREADS};
+        @%p_bad bra.uni ftlc_scalar;
         and.b32 %u_tail, %u_threads, {WARP-1};
         setp.ne.u32 %p_bad, %u_tail, 0;
         @%p_bad bra.uni ftlc_scalar;
@@ -100,7 +105,7 @@ def inclusive_scan():
         mov.f32 %f_prefix, 0f00000000;
         @%p_valid ld.shared.f32 %f_prefix, [%u_at];
     """
-    yield from scan_warp("%f_prefix")
+    yield from scan_warp("%f_prefix", SCAN_THREADS // WARP)
     yield f"""
         sub.u32 %u_previous, %u_warp, 1;
         shfl.sync.idx.b32 %f_prior, %f_prefix, %u_previous, {WARP-1}, {FULL_MASK};
@@ -157,7 +162,6 @@ def sparse_dot():
 
 
 def normalize_exp():
-    fragments = DENSE_LIMIT // DENSE_GROUP
     yield f"""
         setp.gt.u32 %p_bad, %u_width, {DENSE_LIMIT};
         @%p_bad bra.uni ftlc_scalar;
@@ -165,6 +169,14 @@ def normalize_exp():
         @%p_bad bra.uni ftlc_scalar;
     """
     yield from row_grid(DENSE_GROUP)
+    yield f"setp.gt.u32 %p_wide, %u_width, {NARROW_LIMIT};"
+    yield "@%p_wide bra.uni wide_row;"
+    yield from probabilities(NARROW_LIMIT // DENSE_GROUP)
+    yield "wide_row:"
+    yield from probabilities(DENSE_LIMIT // DENSE_GROUP)
+
+
+def probabilities(fragments):
     yield "mov.f32 %f_max, 0fFF800000;"
     for i in range(fragments):
         yield f"""

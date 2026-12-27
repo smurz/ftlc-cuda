@@ -27,14 +27,22 @@ def executable(name):
     return Path(path).resolve()
 
 
-def frontend(kernels, ftlc, work):
+def verified_compiler(ftlc, work):
     # Validate the exact bytes we execute. A copied compiler also works with read-only WSL mounts.
     compiler = work / "ftlc"
     path = Path(ftlc)
     shutil.copyfile(path if path.is_file() else executable(ftlc), compiler)
     if sha256(compiler.read_bytes()).hexdigest() != FTLC_SHA256:
         raise ValueError("expected the FTLC 0.4.26 Linux x64 release")
-    compiler.chmod(0o700)
+    compiler.chmod(0o500)
+    return compiler
+
+
+def frontend(kernels, ftlc, work):
+    return emit_ir(kernels, verified_compiler(ftlc, work), work)
+
+
+def emit_ir(kernels, compiler, work):
     (work / "device.cpp").write_text(adapt(kernels), encoding="utf-8")
     return subprocess.check_output([compiler, "--emit-ir", "-O3", "-std=c++20", "device.cpp"],
                                    cwd=work, text=True)
@@ -66,7 +74,7 @@ def fallback(args, work, reason):
     publish(args.output, data)
 
 
-def compile_file(args):
+def compile_file(args, compiler=None):
     if args.source.resolve() == args.output.resolve():
         raise ValueError("output would overwrite the source")
     if args.cooperative and (args.no_ptx_opt or args.optimize_ptx):
@@ -89,7 +97,7 @@ def compile_file(args):
             except ValueError as exc:
                 return fallback(args, work, exc)
             names = ", ".join(k.name for k in kernels)
-            ir = frontend(kernels, args.ftlc, work)
+            ir = emit_ir(kernels, compiler or verified_compiler(args.ftlc, work), work)
             front = perf_counter()
             if args.keep:
                 shutil.copyfile(work / "device.cpp", args.keep / "device.cpp")
@@ -131,9 +139,39 @@ def compile_file(args):
               f"assembly {assembled-translated:.4f}s", file=sys.stderr)
 
 
+def compile_batch(args):
+    """Use a private verified compiler copy for this invocation only."""
+    if args.optimize_ptx or args.keep or args.specialize_zero:
+        raise ValueError("batch mode requires CUDA input without --keep or explicit guards")
+    suffix = ".ptx" if args.ptx else ".cubin"
+    outputs = [src.stem + suffix for src in args.sources]
+    if len(set(outputs)) != len(outputs):
+        raise ValueError("duplicate output name in batch")
+    if os.path.lexists(args.output):
+        raise ValueError("batch output directory must be new")
+    # Stage the whole batch. A failed input must leave no partial output.
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as stage, tempfile.TemporaryDirectory() as temp:
+        result = Path(stage) / "outputs"
+        result.mkdir()
+        compiler = verified_compiler(args.ftlc, Path(temp))
+        for source, name in zip(args.sources, outputs, strict=True):
+            if args.verbose:
+                print("compiling", source, file=sys.stderr)
+            opts = argparse.Namespace(**vars(args))
+            opts.source, opts.output = source, result / name
+            try:
+                compile_file(opts, compiler)
+            except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+                raise ValueError(f"{source}: {exc}") from exc
+        if os.path.lexists(args.output):
+            raise ValueError("batch output directory already exists")
+        result.rename(args.output)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="ftlc-cuda", description=__doc__)
-    parser.add_argument("source", type=Path)
+    parser.add_argument("sources", type=Path, nargs="+", metavar="source")
+    parser.add_argument("--batch", action="store_true", help="compile sources into a new output directory")
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("-arch", "--arch", choices=ARCHITECTURES, default="sm_89")
     parser.add_argument("-O3", action="store_true", help="FTLC optimization level (default and only level)")
@@ -154,7 +192,14 @@ def main(argv=None):
     parser.add_argument("--ptxas", default=os.environ.get("PTXAS", "ptxas"))
     parser.add_argument("-v", "--verbose", action="store_true")
     try:
-        compile_file(parser.parse_args(argv))
+        args = parser.parse_intermixed_args(argv)
+        if args.batch:
+            compile_batch(args)
+        elif len(args.sources) == 1:
+            args.source = args.sources[0]
+            compile_file(args)
+        else:
+            raise ValueError("use --batch for multiple sources")
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"ftlc-cuda: {exc}", file=sys.stderr)
         return 1

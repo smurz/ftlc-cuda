@@ -163,6 +163,50 @@ class Cooperative(unittest.TestCase):
             fallback = optimized.split("ftlc_scalar:", 1)[1].strip()
             self.assertTrue(plain.strip().endswith(fallback))
 
+    def test_new_schedules_and_original_fallback(self):
+        expected = {
+            "matrix": {"matvec": "matvec"},
+            "rows": {"row_max": "row_max", "row_norm2": "row_norm"},
+            "block_reverse": {"block_reverse": "reverse_tile"},
+            "grid_stride": {"partial_sums": "strided_sum"},
+        }
+        for name, rules in expected.items():
+            kernels = tuple(parse((ROOT / (name + ".cu")).read_text()))
+            ir = compile_ir(kernels)
+            selected = {}
+            fast = translate(ir, kernels, "sm_89", cooperative=True, schedules=selected)
+            plain = translate(ir, kernels, "sm_89")
+            self.assertEqual(selected, rules)
+            self.assertNotIn("ftlc_scalar:", plain)
+            for entry in rules:
+                head = f".visible .entry {entry}("
+                fallback = fast.split(head)[1].split("}")[0].split("ftlc_scalar:")[1].strip()
+                self.assertTrue(plain.split(head)[1].split("}")[0].strip().endswith(fallback))
+
+    def test_streaming_output(self):
+        kernels = tuple(parse((ROOT / "elementwise.cu").read_text()))
+        ir = compile_ir(kernels)
+        self.assertNotIn("cache_hint", translate(ir, kernels, "sm_89"))
+        fast = translate(ir, kernels, "sm_89", cooperative=True)
+        self.assertIn("st.global.L2::cache_hint", fast.split(".entry mix(")[1].split("}")[0])
+        self.assertNotIn("cache_hint", fast.split(".entry relu(")[1].split("}")[0])
+
+    def test_new_near_misses(self):
+        variants = (("grid_stride", "i += stride", "i += 1", set()),
+                    ("block_reverse", "255 - threadIdx.x", "threadIdx.x", set()),
+                    ("rows", "sum += v * v", "sum += v", {"row_max"}),
+                    ("rows", "fmaxf", "fminf", {"row_norm2"}),
+                    ("matrix", "x[k]", "x[row]", set()))
+        for name, old, new, expected in variants:
+            text = (ROOT / (name + ".cu")).read_text()
+            self.assertIn(old, text)
+            kernels = tuple(parse(text.replace(old, new)))
+            chosen = {}
+            translate(compile_ir(kernels), kernels, "sm_89", cooperative=True, schedules=chosen)
+            self.assertEqual(set(chosen), expected)
+
     def test_other_kernels_keep_their_code(self):
-        for name in ("saxpy", "grid_stride", "warp_sum", "block_reverse"):
+        matrix = (ROOT / "matrix.cu").read_text().split('extern "C" __global__ void matvec')[0]
+        self.assertEqual(lowered(matrix), "ret;")
+        for name in ("saxpy", "stencil", "warp_sum"):
             self.assertEqual(lowered((ROOT / (name + ".cu")).read_text()), "ret;")
