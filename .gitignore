@@ -1,0 +1,9 @@
+/artifacts/
+/build/
+/dist/
+*.egg-info/
+__pycache__/
+*.cubin
+*.ptx
+.venv/
+.pytest_cache/

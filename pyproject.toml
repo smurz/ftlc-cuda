@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ftlc-cuda"
+version = "0.1.0"
+description = "Experimental FTLC IR to NVIDIA PTX compiler for a subset of CUDA C++"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+
+[project.scripts]
+ftlc-cuda = "ftlc_cuda.cli:main"
+
+[tool.setuptools]
+packages = ["ftlc_cuda"]
+
+[tool.setuptools.package-data]
+ftlc_cuda = ["markers.hpp"]
