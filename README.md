@@ -114,7 +114,10 @@ Set `FTLC` for real frontend checks. NumPy 2 or later is required for
 benchmark tests. The compiler itself uses only the standard library.
 The CPU interpreter covers selected kernels and every remainder for the
 CSR loop. See [the benchmark protocol](docs/benchmarks.md) for independent
-GPU checks, compilation and execution timing, and measured limits.
+GPU checks and timing. The [Ada results](docs/ada-results.md) report
+2.20x for compilation of 17 files and 1.023x for repeated GPU execution
+across 30 entries. Three cases trail stock NVCC by more than 5% in both
+input sets. Only the RTX 4080 Laptop GPU has runtime evidence.
 
 ## License
 
