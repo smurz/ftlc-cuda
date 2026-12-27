@@ -1,5 +1,6 @@
 """Reject partial matches. Check schedule selection independently of kernel names."""
 
+from functools import lru_cache
 import os
 from pathlib import Path
 import tempfile
@@ -9,16 +10,30 @@ import unittest
 from ftlc_cuda.backend import translate
 from ftlc_cuda.cli import frontend
 from ftlc_cuda.cooperative import schedule
+from ftlc_cuda.ir import KernelBody, function, parse_blocks
 from ftlc_cuda.source import parse
+from .ptx_model import launch
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
+LOCAL_COLUMN = ("sum += values[k] * x[columns[k]];",
+                "{ unsigned c = columns[k]; sum += values[k] * x[c]; }")
+
+
+@lru_cache(maxsize=None)
+def compile_ir(kernels):
+    with tempfile.TemporaryDirectory() as temp:
+        return frontend(kernels, os.environ["FTLC"], Path(temp))
 
 
 def lowered(text):
-    kernel = parse(text)[-1]
-    return "\n".join(schedule(kernel, ["ret;"]))
+    kernels = parse(text)
+    kernel = kernels[-1]
+    blocks = parse_blocks(function(compile_ir(tuple(kernels)), kernel.signature))
+    code, _ = schedule(KernelBody(blocks, kernel.inputs), ["ret;"])
+    return "\n".join(code)
 
 
+@unittest.skipUnless(os.environ.get("FTLC"), "requires the pinned frontend")
 class Cooperative(unittest.TestCase):
     def test_schedules(self):
         instructions = dict(histogram="red.shared.add", block_scan="shfl.sync.up",
@@ -41,6 +56,27 @@ class Cooperative(unittest.TestCase):
         self.assertIn("ftlc_scalar:", lowered(variant))
         self.assertEqual(lowered(text), lowered(variant))
 
+    def test_histogram_equivalents(self):
+        text = (ROOT / "histogram.cu").read_text()
+        early = """if (i >= count) return;
+            const unsigned key = values[i];
+            if (key < size) atomicAdd(bins + key, 1u);"""
+        variants = {
+            "renamed": text.replace("values", "items").replace("histogram(", "tally("),
+            "address": text.replace("bins + values[i]", "&bins[values[i]]"),
+            "constant": text.replace("1u", "1"),
+            "local": text[:text.index("if (i < count")] + early + "\n}",
+            "reversed": text.replace("values[i] < size", "size > values[i]"),
+            "helper": ("__device__ unsigned fetch(const unsigned *p, unsigned index) "
+                       "{ return p[index]; }\n" + text.replace("values[i]", "fetch(values, i)")),
+        }
+        baseline = lowered(text)
+        self.assertIn("red.shared.add", baseline)
+        for key, variant in variants.items():
+            with self.subTest(variant=key):
+                self.assertNotEqual(variant, text)
+                self.assertEqual(lowered(variant), baseline)
+
     def test_roles_follow_the_abi(self):
         text = (ROOT / "csr_spmv.cu").read_text()
         text = text.replace("const float *x, float *y", "float *y, const float *x")
@@ -48,9 +84,62 @@ class Cooperative(unittest.TestCase):
         self.assertIn("ld.param.u64 %a_dst, [p3];", code)
         self.assertIn("ld.param.u64 %a_vector, [p4];", code)
 
+    def test_signed_atomic_pointer_rejected_by_matcher(self):
+        # FTLC itself rejects int* at atomicAdd. Keep the same IR and change the ABI only.
+        text = (ROOT / "histogram.cu").read_text()
+        kernels = parse(text)
+        ir = compile_ir(tuple(kernels))
+        signed = parse(text.replace("unsigned *bins", "int *bins"))
+        self.assertNotEqual(signed[-1].inputs, kernels[-1].inputs)
+        self.assertNotIn("ftlc_scalar:", translate(ir, signed, "sm_89", cooperative=True))
+
+    def test_dataflow_variants(self):
+        variants = (
+            ("csr_spmv", *LOCAL_COLUMN),
+            ("transpose", "if (x < width && y < height)",
+             "if (x >= width) return; if (y < height)"),
+            ("softmax", "x[start + i] - maximum", "x[i + start] - maximum"),
+            ("block_scan", "offset *= 2", "offset = offset << 1"),
+        )
+        for stem, old, new in variants:
+            with self.subTest(stem=stem):
+                text = (ROOT / (stem + ".cu")).read_text()
+                self.assertIn(old, text)
+                fast = lowered(text.replace(old, new))
+                self.assertIn("ftlc_scalar:", fast)
+                self.assertEqual(fast, lowered(text))
+
+    def test_reordered_csr_scalar_fallback(self):
+        source = (ROOT / "csr_spmv.cu").read_text().replace(*LOCAL_COLUMN)
+        kernels = tuple(parse(source))
+        ir = compile_ir(kernels)
+        optimized = translate(ir, kernels, "sm_89", cooperative=True)
+        plain = translate(ir, kernels, "sm_89")
+        self.assertIn("ftlc_scalar:", optimized)
+        self.assertTrue(plain.strip().endswith(optimized.split("ftlc_scalar:")[1].strip()))
+        # Empty rows, several warp boundaries and a partial block.
+        lengths = (0, 1, 31, 32, 33, 127, 128, 129, 0)
+        vector = [3, -1, 7, 2]
+        offsets, cols, values, expected = [0], [], [], []
+        for size in lengths:
+            row = [(i % 7 - 3, i % len(vector)) for i in range(size)]
+            cols.extend(c for _, c in row)
+            values.extend(v for v, _ in row)
+            offsets.append(len(cols))
+            expected.append(sum(v * vector[c] for v, c in row))
+        out = [None] * len(expected)
+        partial_block = len(out) + 1
+        launch(plain, "csr_spmv", [offsets, cols, values, vector, out, len(out)],
+               (1, 1), (partial_block, 1))
+        self.assertEqual(out, expected)
+
     def test_near_misses(self):
-        changes = (("histogram", "1u", "2u"), ("histogram", "unsigned *bins", "int *bins"),
+        changes = (("histogram", "1u", "2u"), ("histogram", "1u", "values[i]"),
+                   ("histogram", "atomicAdd", "atomicOr"), ("histogram", "< size", "<= size"),
                    ("block_scan", "offset *= 2", "offset += 2"),
+                   ("block_scan", "__syncthreads();", ""),
+                   ("block_scan", "lane - offset", "lane + offset"),
+                   ("softmax", "float sum = 0.0f", "float sum = 1.0f"),
                    ("transpose", "x * height", "y * height"), ("softmax", "/ sum", "* sum"),
                    ("csr_spmv", "columns[k]", "columns[row]"), ("csr_spmv", "k < end", "k <= end"),
                    ("csr_spmv", "sum += ", "sum -= "), ("csr_spmv", "y[row] = sum;", "y[row] = sum; y[0] = sum;"))
@@ -60,14 +149,14 @@ class Cooperative(unittest.TestCase):
                 self.assertIn(old, text)
                 self.assertEqual(lowered(text.replace(old, new)), "ret;")
 
-    @unittest.skipUnless(os.environ.get("FTLC"), "requires the pinned frontend")
     def test_opt_in_and_fallback(self):
         for name in ("histogram", "csr_spmv", "softmax", "block_scan", "transpose"):
             kernels = parse((ROOT / (name + ".cu")).read_text())
-            with tempfile.TemporaryDirectory() as temp:
-                ir = frontend(kernels, os.environ["FTLC"], Path(temp))
+            ir = compile_ir(tuple(kernels))
             plain = translate(ir, kernels, "sm_89")
-            optimized = translate(ir, kernels, "sm_89", cooperative=True)
+            chosen = {}
+            optimized = translate(ir, kernels, "sm_89", cooperative=True, schedules=chosen)
+            self.assertEqual(list(chosen), [name])
             self.assertNotIn("ftlc_scalar:", plain)
             self.assertEqual(optimized.count("ftlc_scalar:"), 1)
             self.assertEqual(plain.count(".entry"), optimized.count(".entry"))

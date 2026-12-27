@@ -98,10 +98,13 @@ def compile_file(args):
             if args.verbose and guards:
                 print("guarded parameters", ", ".join(guards), file=sys.stderr)
             try:
+                schedules = {}
                 ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, guards,
-                                args.unroll, args.cooperative).encode("ascii")
+                                args.unroll, args.cooperative, schedules).encode("ascii")
                 if args.cooperative and args.verbose:
-                    print("cooperative entries", ptx.count(b"ftlc_scalar:"), file=sys.stderr)
+                    print("cooperative entries", len(schedules), file=sys.stderr)
+                    for name, rule in schedules.items():
+                        print("cooperative schedule", name, "->", rule, file=sys.stderr)
             except ValueError as exc:
                 return fallback(args, work, exc)
         translated = perf_counter()

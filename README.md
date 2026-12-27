@@ -6,6 +6,11 @@ FTLC 0.4.26, translates the optimized text IR to PTX and optionally runs
 NVIDIA `ptxas` to produce a CUBIN. Each kernel has its original name and
 argument order. The generated host adapter is never run.
 
+**New in 0.4.0** &mdash; `--cooperative` selects five schedules from FTLC's
+typed control flow and data dependencies. The compiler can recognize equivalent
+kernels written with early returns, local variables or inlined helpers.
+[Check what matched and see the limits](docs/ir-scheduling.md).
+
 ## Build a kernel
 
 Use Linux x86-64 or WSL, Python 3.10+ and the pinned
@@ -50,8 +55,10 @@ transpose, combine histogram counts in shared memory, distribute sparse dot
 products and stable softmax across lanes, and use warp shuffles for inclusive
 scan. The argument list and launch dimensions stay the same. The code retains
 a scalar route for unsupported shapes. An unmatched computation or explicitly
-versioned entry keeps its regular lowering. Use `-v` to inspect the count of
-cooperative entries.
+versioned entry keeps its regular lowering. With `-v` the compiler prints
+the count and each selected rule, for example
+`cooperative schedule csr_spmv -> sparse_dot`. A runtime guard can still
+route a launch to the scalar path.
 
 ## Guarded specialization
 
@@ -132,7 +139,8 @@ python3 -B tools/check_toolchain.py --out artifacts/check-01 --arch sm_89
 Set `FTLC` for real frontend checks. NumPy 2 or later is required for
 benchmark tests. The compiler itself uses only the standard library.
 The CPU interpreter covers selected kernels and every remainder for the
-CSR loop. See [the benchmark protocol](docs/benchmarks.md) for independent
+CSR loop. The [0.4.0 offline checks](docs/ir-scheduling.md#verification) cover
+IR recognition and generated code across four assembly targets. See [the benchmark protocol](docs/benchmarks.md) for independent
 GPU checks and timing. The [0.2.0 measurements](docs/ada-results.md) used
 the default scalar schedules. The [0.3.0 cooperative results](docs/cooperative-results.md)
 show a 1.177x and 1.179x geometric mean over the same 30 entries against

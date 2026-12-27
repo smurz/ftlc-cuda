@@ -1,126 +1,139 @@
-"""Closed CUDA loop idioms for optional cooperative scheduling.
+"""Complete IR rules for the five guarded cooperative schedules.
 
-Match the complete typed computation after builtin substitution. Local and
-parameter names are bindings. Unknown effects, changed operators or extra
-statements always keep the scalar lowering.
+An edge is a destination followed by its incoming phi values. An empty edge
+returns. Tuples in expressions encode (result type, opcode, operands...).
 """
 
-import re
+from .matching import Block, Branch, Pattern
 
-TOKENS = re.compile(r"[A-Za-z_]\w*|\d+\.\d+f?|\d+u?|\+\+|--|>>|<<|&&|\|\||\S")
-INDEX = "const unsigned idx = ftlc_ctaid_x * ftlc_ntid_x + ftlc_tid_x;"
-ROW = INDEX + "if (idx >= rows) return;"
-MAXIMUM = """
-    const unsigned start = idx * width;
-    float high = input[start];
-    for (unsigned k = 1; k < width; ++k) high = fmaxf(high, input[start + k]);
-"""
-PROBABILITY = "__expf(input[start + k] - high)"
+# All five schedules operate on four-byte elements.
+WORD_SHIFT = "2"
+LANE = "tid.x"
+THREADS = "ntid.x"
 
 
-def tokens(code):
-    # Equivalent spellings of unsigned int and an unused post-increment.
-    code = re.sub(r"\b(?:uint32_t|unsigned\s+int)\b", "unsigned", code)
-    code = re.sub(r";\s*(\w+)\s*\+\+\s*\)", r"; ++\1)", code)
-    for axis in "xyz":
-        thread = f"ftlc_tid_{axis}"
-        block = f"ftlc_ctaid_{axis}"
-        size = f"ftlc_ntid_{axis}"
-        code = re.sub(rf"\b{size}\s*\*\s*{block}\b", f"{block} * {size}", code)
-        code = re.sub(rf"=\s*{thread}\s*\+\s*{block}\s*\*\s*{size}\s*;",
-                      f"= {block} * {size} + {thread};", code)
-    # Braces around one expression statement leave no additional local scope.
-    code = re.sub(r"\{\s*([^{};]+;)\s*\}", r"\1", code)
-    return tuple(t for t in TOKENS.findall(code) if t != "const")
+def add(x, y, kind="i32"):
+    return kind, "Add", x, y
 
 
-class Pattern:
-    def __init__(self, parameters, locals_, computation, shared=None):
-        self.shared = shared
-        self.parameters = parameters
-        self.locals = set(locals_.split())
-        self.body = tokens(computation)
-
-    def bind(self, kernel):
-        arrays = [p for p in kernel.inputs if p.shared_bytes]
-        if kernel.preamble or len(arrays) != int(self.shared is not None):
-            return
-        if arrays and not arrays[0].declaration.startswith("volatile float *"):
-            return
-        params = {p.name: p for p in kernel.inputs if not p.builtin}
-        if len(params) != len(self.parameters):
-            return
-        actual = tokens(kernel.body)
-        if len(actual) != len(self.body):
-            return
-        bindings = {}
-        for role, token in zip(self.body, actual):
-            if role in self.parameters:
-                if token not in params:
-                    return
-                declaration = params[token].declaration.removesuffix(token)
-                spec = "".join(t for t in tokens(declaration) if t not in ("__restrict__", "__restrict"))
-                if spec != self.parameters[role]:
-                    return
-            elif role == self.shared:
-                if token != arrays[0].name:
-                    return
-            elif role in self.locals:
-                if token in params or not token.isidentifier() or token.startswith("ftlc_"):
-                    return
-            elif role != token:
-                return
-            else:
-                continue
-            if bindings.setdefault(role, token) != token:
-                return
-        if len(set(bindings.values())) != len(bindings):
-            return
-        return {key: params[bindings[key]].symbol for key in self.parameters}
+def mul(x, y, kind="i32"):
+    return kind, "Mul", x, y
 
 
-INCLUSIVE_SCAN = Pattern(
-    dict(src="float*", dst="float*", count="unsigned"), "lane idx sum offset",
-    """
-    const unsigned lane = ftlc_tid_x;
-    const unsigned idx = ftlc_ctaid_x * ftlc_ntid_x + lane;
-    float sum = idx < count ? src[idx] : 0.0f;
-    for (unsigned offset = 1; offset < ftlc_ntid_x; offset *= 2) {
-        scratch[lane] = sum;
-        ftlc_barrier(0);
-        if (lane >= offset) sum += scratch[lane - offset];
-        ftlc_barrier(0);
-    }
-    if (idx < count) dst[idx] = sum;
-    """, shared="scratch")
+def address(base, index, wide=False):
+    offset = index if wide else ("i64", "ZExt", index)
+    return add(base, ("i64", "Shl", offset, WORD_SHIFT), "i64")
 
+
+def read(name, base, index, wide=False):
+    return name, ("f32", "Load.sf32", address(base, index, wide))
+
+
+def write(base, index, value, wide=False):
+    return None, ("", "Store.f32", address(base, index, wide), value)
+
+
+def below(x, y, yes, no=()):
+    return Branch(("Ult", x, y), yes, no)
+
+
+INDEX = add(mul("ctaid.x", THREADS), LANE)
 HISTOGRAM = Pattern(
-    dict(src="unsigned*", count="unsigned", bins="unsigned*", size="unsigned"), "idx",
-    INDEX + "if (idx < count && src[idx] < size) atomicAdd(bins + src[idx], 1u);")
+    dict(src="unsigned*", count="unsigned", bins="unsigned*", size="unsigned"),
+    dict(
+        entry=Block(below(INDEX, "count", ("lookup",))),
+        lookup=Block(below("key", "size", ("increment",)),
+                     effects=(("key", ("i32", "Load.i32", address("src", INDEX))),)),
+        increment=Block(effects=(
+            (None, ("i32", "Call", "@atomicAdd", address("bins", "key"), "1")),)),
+    ))
 
+
+def matrix(base, row, stride, col):
+    return address(base, add(mul(row, stride, "i64"), col, "i64"), wide=True)
+
+
+X = ("i64", "SExt", INDEX)
+Y = ("i64", "SExt", add(mul("ctaid.y", "ntid.y"), "tid.y"))
+WIDTH = ("i64", "SExt", "width")
+HEIGHT = ("i64", "SExt", "height")
+TRANSPOSE = Pattern(
+    dict(src="float*", dst="float*", width="int", height="int"),
+    dict(
+        entry=Block(Branch(("Slt", X, WIDTH), ("check_y",), ())),
+        check_y=Block(Branch(("Slt", Y, HEIGHT), ("copy",), ())),
+        copy=Block(effects=(
+            ("element", ("f32", "Load.sf32", matrix("src", Y, WIDTH, X))),
+            (None, ("", "Store.f32", matrix("dst", X, HEIGHT, Y), "element")))),
+    ))
+
+NEXT = add("k", "1")
+DOT = ("f32", "FAdd", "sum", ("f32", "FMul", "weight", "element"))
 SPARSE_DOT = Pattern(
     dict(offsets="unsigned*", columns="unsigned*", weights="float*", vector="float*",
-         dst="float*", rows="unsigned"), "idx end k sum",
-    ROW + """
-    const unsigned end = offsets[idx + 1];
-    float sum = 0.0f;
-    for (unsigned k = offsets[idx]; k < end; ++k)
-        sum += weights[k] * vector[columns[k]];
-    dst[idx] = sum;
-    """)
+         dst="float*", rows="unsigned"),
+    dict(
+        entry=Block(below(INDEX, "rows", ("bounds",))),
+        bounds=Block(below("start", "end", ("dot", "0", "start"), ("emit", "0")),
+                     effects=(("end", ("i32", "Load.i32", address("offsets", add(INDEX, "1")))),
+                              ("start", ("i32", "Load.i32", address("offsets", INDEX))))),
+        dot=Block(below(NEXT, "end", ("dot", DOT, NEXT), ("emit", DOT)),
+                  phis=(("f32", "sum"), ("i32", "k")),
+                  effects=(read("weight", "weights", "k"),
+                           ("column", ("i64", "Load.i32", address("columns", "k"))),
+                           read("element", "vector", "column", wide=True))),
+        emit=Block(phis=(("f32", "result"),), effects=(write("dst", INDEX, "result"),)),
+    ))
 
+
+def exponent(result, index, item):
+    return (read(item, "input", add(START, index)),
+            (result, ("f32", "Call", "@ftlc_exp_f32", ("f32", "FSub", item, "high"))))
+
+
+START = mul(INDEX, "width")
+SUM = ("f32", "FAdd", "sum", "exp")
+SUM_NEXT = add("sum_k", "1")
+OUT_NEXT = add("out_k", "1")
 NORMALIZE_EXP = Pattern(
-    dict(input="float*", output="float*", rows="unsigned", width="unsigned"), "idx start high k sum",
-    ROW + MAXIMUM + f"""
-    float sum = 0.0f;
-    for (unsigned k = 0; k < width; ++k) sum += {PROBABILITY};
-    for (unsigned k = 0; k < width; ++k) output[start + k] = {PROBABILITY} / sum;
-    """)
+    dict(input="float*", output="float*", rows="unsigned", width="unsigned"),
+    dict(
+        entry=Block(below(INDEX, "rows", ("first",))),
+        first=Block(below("1", "width", ("maximum", "initial", "1"), ("check", "initial")),
+                    effects=(read("initial", "input", START),)),
+        maximum=Block(below(NEXT, "width", ("maximum", "max", NEXT), ("check", "max")),
+                      phis=(("f32", "previous"), ("i32", "k")),
+                      effects=(read("item", "input", add(START, "k")),
+                               ("max", ("f32", "Call", "@ftlc_max_f32", "previous", "item")))),
+        check=Block(below("0", "width", ("total", "0", "0")), phis=(("f32", "high"),)),
+        total=Block(below(SUM_NEXT, "width", ("total", SUM, SUM_NEXT), ("finish", SUM)),
+                    phis=(("f32", "sum"), ("i32", "sum_k")), effects=exponent("exp", "sum_k", "sum_item")),
+        finish=Block(("normalize", "0"), phis=(("f32", "divisor"),)),
+        normalize=Block(below(OUT_NEXT, "width", ("normalize", OUT_NEXT)),
+                        phis=(("i32", "out_k"),),
+                        effects=(*exponent("numerator", "out_k", "out_item"),
+                                 write("output", add(START, "out_k"),
+                                       ("f32", "FDiv", "numerator", "divisor")))),
+    ))
 
-TRANSPOSE = Pattern(
-    dict(src="float*", dst="float*", width="int", height="int"), "x y",
-    """
-    const int x = ftlc_ctaid_x * ftlc_ntid_x + ftlc_tid_x;
-    const int y = ftlc_ctaid_y * ftlc_ntid_y + ftlc_tid_y;
-    if (x < width && y < height) dst[x * height + y] = src[y * width + x];
-    """)
+BARRIER = (None, ("i32", "Call", "@ftlc_barrier", "0"))
+DOUBLE = ("i32", "Shl", "offset", "1")
+NEIGHBOR = address("shared", ("i32", "Sub", LANE, "offset"))
+INCLUSIVE_SCAN = Pattern(
+    dict(src="float*", dst="float*", count="unsigned"),
+    dict(
+        entry=Block(below(INDEX, "count", ("load",), ("init", "0"))),
+        load=Block(("init", "item"), effects=(read("item", "src", INDEX),)),
+        init=Block(below("1", THREADS, ("publish", "initial", "1"), ("check", "initial")),
+                   phis=(("f32", "initial"),)),
+        publish=Block(below(LANE, "offset", ("sync", "sum"), ("accumulate",)),
+                      phis=(("f32", "sum"), ("i32", "offset")),
+                      effects=((None, ("i64", "Syscall", "0", address("shared", LANE), "sum")),
+                               BARRIER)),
+        accumulate=Block(("sync", ("f32", "FAdd", "sum", "left")),
+                         effects=(("left", ("f32", "Syscall", "0", NEIGHBOR)),)),
+        sync=Block(below(DOUBLE, THREADS, ("publish", "updated", DOUBLE), ("check", "updated")),
+                   phis=(("f32", "updated"),), effects=(BARRIER,)),
+        check=Block(below(INDEX, "count", ("emit",)), phis=(("f32", "result"),)),
+        emit=Block(effects=(write("dst", INDEX, "result"),)),
+    ), shared=True)

@@ -34,4 +34,7 @@ jobs:
           cd artifacts
           for source in ../examples/*.cu; do
             ftlc-cuda "$source" --ptx -o "$(basename "$source").ptx"
+            ftlc-cuda "$source" --ptx --cooperative -o "$(basename "$source").cooperative.ptx"
           done
+          test "$(grep -h 'ftlc_scalar:' ./*.cooperative.ptx | wc -l)" -eq 5
+          if grep -q 'ftlc_scalar:' ./*.cu.ptx; then exit 1; fi

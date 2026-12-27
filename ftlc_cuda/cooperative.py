@@ -128,14 +128,14 @@ def transpose():
     """
 
 
-def schedule(kernel, code):
+def schedule(body, code):
     for pattern, emit in ((HISTOGRAM, histogram), (SPARSE_DOT, sparse_dot),
                           (NORMALIZE_EXP, normalize_exp), (TRANSPOSE, transpose),
                           (INCLUSIVE_SCAN, inclusive_scan)):
-        args = pattern.bind(kernel)
+        args = pattern.bind(body)
         if args:
-            return version(pattern, args, emit, code)
-    return code
+            return version(pattern, args, emit, code), emit.__name__
+    return code, None
 
 
 def version(pattern, args, emit, code):

@@ -19,6 +19,12 @@ UNSUPPORTED = re.compile(r"\b(?:__shared__|__device__|__constant__|__managed__|_
                          r"ftlc_\w+)\b")
 
 
+def base_type(spec):
+    normalized = spec.replace("*", " * ")
+    normalized = re.sub(r"\b(?:const|__restrict__|__restrict)\b", "", normalized)
+    return " ".join(normalized.split())
+
+
 @dataclass(frozen=True)
 class Parameter:
     declaration: str
@@ -26,6 +32,14 @@ class Parameter:
     symbol: str
     builtin: str = ""
     shared_bytes: int = 0
+
+    @property
+    def spec(self):
+        spec = self.declaration.removesuffix(self.name)
+        base = base_type(spec.removeprefix("volatile ") if self.shared_bytes else spec)
+        aliases = {"uint32_t": "unsigned", "unsigned int": "unsigned", "int32_t": "int"}
+        scalar = base.removesuffix(" *")
+        return aliases.get(scalar, scalar) + ("*" if scalar != base else "")
 
     @property
     def name(self):
@@ -49,9 +63,7 @@ def parameter(text, index, records=()):
     if not match:
         raise ValueError(f"expected a named scalar or pointer parameter, got {text!r}")
     spec, name = match.groups()
-    normalized = " ".join(spec.replace("*", " * ").split())
-    normalized = re.sub(r"\b(?:const|__restrict__|__restrict)\b", "", normalized)
-    base = " ".join(normalized.split())
+    base = base_type(spec)
     pointer = base.endswith(" *")
     kind = TYPES.get(base.removesuffix(" *"))
     if pointer and base.removesuffix(" *") in (*records, "__half", "__nv_bfloat16"):
