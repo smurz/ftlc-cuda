@@ -87,7 +87,8 @@ ftlc-cuda --optimize-ptx artifacts/affine.ptx -arch=sm_89 \
 * PTX 7.8 for `sm_86`, `sm_89` and `sm_90`, PTX 8.7 for `sm_120`.
   Assembly requires a toolkit supporting the selected target.
 * `--unroll N` controls straight-line read-only loops with an unsigned
-  unit increment and invariant upper bound. The default is 32.
+  increment of one or two and an invariant upper bound. The default is
+  32 source iterations, accounting for two-way frontend unrolling.
   Use 1 for the original loop. The compiler peels partial chunks and
   preserves the order of the floating-point operations. The best width
   depends on the workload and GPU.

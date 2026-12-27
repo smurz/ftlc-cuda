@@ -1,16 +1,20 @@
-"""Expose independent global reads in short unsigned unit-stride reductions."""
+"""Expose independent global reads in short unsigned counted reductions."""
 
 # Cap duplicated code and live loads. The scalar tail keeps every access in range.
 UNROLL_WIDTHS = (1, 2, 4, 8, 16, 32)  # Binary peeling requires powers of two.
 DEFAULT_UNROLL = 32  # Best across the three CSR sizes in the Ada pilot.
-MAX_BODY = 32
+MAX_BODY = 48  # The frontend may already have combined two adjacent iterations.
+PURE_CALLS = ("@ftlc_max_f32 ", "@ftlc_min_f32 ", "@ftlc_exp_f32 ")
+UINT_MAX = (1 << 32) - 1  # Step two can wrap when the bound is the largest unsigned value.
 
 
 def induction(body, label, block):
     if len(block) > MAX_BODY or block[-1].op != "CondBr" or block[-1].args[1] != label:
         return
     local = {i.result: i for i in block if i.result}
-    if any(i.op in ("Call", "Syscall") or i.op.startswith("Store") for i in block):
+    if any(i.op == "Syscall" or i.op.startswith("Store") for i in block):
+        return
+    if any(i.op == "Call" and not i.args[0].startswith(PURE_CALLS) for i in block):
         return
     if not any(i.op in body.loads for i in block):
         return
@@ -19,28 +23,29 @@ def induction(body, label, block):
         return
     nxt, limit = test.args
     inc = local.get(nxt)
-    if limit in local or not inc or inc.op != "Add" or inc.kind != "i32" or inc.args[1] != "1":
+    if limit in local or not inc or inc.op != "Add" or inc.kind != "i32" or inc.args[1] not in ("1", "2"):
         return
     index = inc.args[0]
     if index not in local or local[index].op != "Phi":
         return
     if (index, "i32", nxt) not in body.moves[label, label]:
         return
-    return body.value(index, "i32"), body.value(limit, "i32")
+    return body.value(index, "i32"), body.value(limit, "i32"), int(inc.args[1])
 
 
 def emit_block(body, label, block, factor):
     loop = induction(body, label, block) if factor > 1 else None
-    if loop:
-        index, limit = loop
-        yield from counted_loop(body, label, block, factor, index, limit)
+    if loop and factor > loop[2]:
+        index, limit, step = loop
+        yield from counted_loop(body, label, block, factor // step, index, limit, step)
     else:
         for inst in block:
             yield from body.emit(label, inst)
 
 
-def counted_loop(body, label, block, factor, index, limit):
+def counted_loop(body, label, block, factor, index, limit, step):
     start = max(int(name[1:]) for name in body.blocks) + 1
+
     def target(i):
         return "b" + str(start * i + int(label[1:]))
 
@@ -51,6 +56,12 @@ def counted_loop(body, label, block, factor, index, limit):
     yield f"setp.ge.u32 %cond, {index}, {limit};"
     yield f"@%cond bra {prefix};"
     yield f"sub.u32 %remaining, {limit}, {index};"
+    if step == 2:
+        # Round the positive distance up to a count of two-element iterations.
+        yield f"setp.eq.u32 %cond, {limit}, {UINT_MAX};"
+        yield f"@%cond bra {prefix};"
+        yield "add.u32 %remaining, %remaining, 1;"
+        yield "shr.u32 %remaining, %remaining, 1;"
     body.scratch["%bit"] = "u32"
     cond = body.value(block[-1].args[0], "i32")
 
@@ -61,7 +72,7 @@ def counted_loop(body, label, block, factor, index, limit):
                 yield from copies
             for inst in block[:-1]:
                 if inst.op == "ZExt" and body.value(inst.args[0], "i32") == index:
-                    yield f"add.u64 {body.value(inst.result, 'i64')}, %base, {lane};"
+                    yield f"add.u64 {body.value(inst.result, 'i64')}, %base, {lane * step};"
                 else:
                     yield from body.emit(label, inst)
 

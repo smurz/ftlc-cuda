@@ -4,8 +4,8 @@ import re
 
 MODULE = re.compile(r"(?P<head>[^{}]*?\.visible\s+\.entry\s+(?P<name>\w+)\s*"
                     r"\((?P<args>[^()]*)\)\s*\{)(?P<body>[^{}]*)\}\s*", re.S)
-PARAM = re.compile(r"\.param\s+\.(u32|u64|f32|f64)\s+(\w+)")
-LOAD = re.compile(r"ld\.param\.(u32|u64)\s+(%\w+),\s*\[(\w+)\];")
+PARAM = re.compile(r"\.param\s+\.(u32|u64|f32|f64)\s+(?:\.ptr\s+\.align\s+\d+\s+)?(\w+)")
+LOAD = re.compile(r"ld\.param\.([bu]32|[bu]64)\s+(%\w+),\s*\[(\w+)\];")
 LABEL = re.compile(r"(\$L__\w+):")
 
 
@@ -49,7 +49,7 @@ def guarded_ptx(text, arch, keys):
             raise ValueError(f"unsupported PTX statement: {line}")
         code.append(line)
         load = LOAD.fullmatch(line)
-        if load and load[3] in selected and selected[load[3]] == load[1]:
+        if load and load[3] in selected and selected[load[3]][1:] == load[1][1:]:
             folded.add(load[3])
             line = f"mov.{load[1]} {load[2]}, 0;"
         elif any(re.search(rf"\b{param}\b", line) for param in selected):

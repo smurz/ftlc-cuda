@@ -101,6 +101,18 @@ class Examples(unittest.TestCase):
             launch(ptx, "csr_spmv", [offsets, columns, values, vector, out, len(out)], (2, 1), (THREADS, 1))
             self.assertEqual(out, expected, factor)
 
+    def test_dense_remainders(self):
+        rows = 2  # Exercise both a zero and a nonzero row offset.
+        for ptx in self.modules("rows"):
+            for width in range(1, 2 * max(UNROLL_WIDTHS) + 2):
+                data = [float((i * 3) % 17 - 8) for i in range(rows * width)]
+                matrix = [data[i:i+width] for i in range(0, len(data), width)]
+                for name, expected in (("row_max", [max(row) for row in matrix]),
+                                       ("row_norm2", [sum(v*v for v in row) for row in matrix])):
+                    out = [None] * rows
+                    launch(ptx, name, [data, out, rows, width], (1, 1), (THREADS, 1))
+                    self.assertEqual(out, expected, (name, width))
+
     def test_versioning(self):
         for keys in ((), ("affine.bias", "affine.clamp")):
             for ptx, biased, clamp in product(self.modules("optional_bias", keys), (False, True), (0, 1)):

@@ -84,6 +84,15 @@ b0:
             with self.assertRaises(ValueError):
                 guarded_ptx(source, "sm_89", ["f.0"])
 
+    def test_blackwell_nvcc_pointer(self):
+        source = (PTX.replace("sm_89", "sm_120").replace(".u32 enabled", ".u64 .ptr .align 1 enabled")
+                  .replace("ld.param.u32", "ld.param.b64").replace(".b32", ".b64"))
+        code = guarded_ptx(source, "sm_120", ["f.0"])
+        self.assertIn("mov.b64 %r1, 0;", code)
+        self.assertIn(".ptr .align 1 enabled", code)
+        with self.assertRaises(ValueError):
+            guarded_ptx(source.replace("ld.param.b64", "ld.param.b32"), "sm_120", ["f.0"])
+
     def test_guard_cli(self):
         with tempfile.TemporaryDirectory() as d:
             src, out = Path(d) / "in.ptx", Path(d) / "out.ptx"
