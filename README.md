@@ -11,6 +11,48 @@ typed control flow and data dependencies. The compiler can recognize equivalent
 kernels written with early returns, local variables or inlined helpers.
 [Check what matched and see the limits](docs/ir-scheduling.md).
 
+## Performance vs NVCC
+
+**Compilation (0.4.0)** of all 17 examples took a median of **2.408 s** with
+`ftlc-cuda --cooperative` and **5.142 s** with NVCC. The median paired speedup was
+**2.117×**. FTLC was faster in 102 of 102 file pairs. We timed six passes
+after warm-up, alternating compiler order on Linux under WSL. Both used
+`-O3` and targeted `sm_89` with CUDA Toolkit 13.4.2. Times include process
+startup and assembly from CUDA source to CUBIN.
+
+**GPU execution (0.3.0)** on one RTX 4080 Laptop GPU showed geometric mean
+speedups of **1.1768× and 1.1787×** with `--cooperative` over stock NVCC.
+Each run covered 30 kernels at three sizes. All 99 cases per run passed
+correctness checks. The median case was close to parity.
+
+| Input seed | Pairs per case | Edge | Small | Large | Median case | FTLC faster |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 780329 | 18 | 1.1192× | 1.1270× | 1.2920× | 1.0008× | 56/99 |
+| 501928 | 24 | 1.1194× | 1.1287× | 1.2961× | 1.0006× | 60/99 |
+
+The opt-in schedules changed how five kernels split the work across GPU
+threads. Their gains depend on input size. Excluding the large histogram
+lowers the overall means to 1.1395× and 1.1413×.
+
+| Kernel and input | NVCC (µs) | FTLC (µs) | Speedup |
+| --- | ---: | ---: | ---: |
+| Histogram, large | 396.224 | 19.086 | 20.752× |
+| Softmax, large | 288.358 | 31.046 | 9.277× |
+| Transpose, large | 81.294 | 25.767 | 3.136× |
+| Inclusive block scan, large | 57.512 | 40.056 | 1.435× |
+| CSR matrix-vector product, large | 248.936 | 201.456 | 1.249× |
+| Histogram, edge | 1.712 | 1.792 | 0.955× |
+
+Kernel times are medians for seed 780329. Speedups use paired NVCC / FTLC
+ratios, so they can differ from the ratios of the displayed medians.
+The GPU runs used separate NVCC builds with the default optimization flags
+and `-Xptxas=-v` for resource reporting.
+
+Version 0.4.0 reproduced all 17 measured FTLC CUBINs byte for byte on
+`sm_89`. The new source variants have no GPU timings yet. See the
+[GPU results and reproduction steps](docs/cooperative-results.md) and
+[0.4.0 offline checks](docs/ir-scheduling.md#verification).
+
 ## Build a kernel
 
 Use Linux x86-64 or WSL, Python 3.10+ and the pinned
@@ -133,19 +175,17 @@ branches. It rejects unsupported signatures and nested scopes.
 ```bash
 python3 -m pip install '.[bench]'
 python3 -B -m unittest discover -v
-python3 -B tools/check_toolchain.py --out artifacts/check-01 --arch sm_89
+python3 -B tools/check_toolchain.py --out artifacts/check-01 --arch sm_89 --cooperative
+python3 -B tools/time_compile.py --out artifacts/timing-01 --arch sm_89 --cooperative --pairs 6
 ```
 
 Set `FTLC` for real frontend checks. NumPy 2 or later is required for
 benchmark tests. The compiler itself uses only the standard library.
 The CPU interpreter covers selected kernels and every remainder for the
-CSR loop. The [0.4.0 offline checks](docs/ir-scheduling.md#verification) cover
-IR recognition and generated code across four assembly targets. See [the benchmark protocol](docs/benchmarks.md) for independent
-GPU checks and timing. The [0.2.0 measurements](docs/ada-results.md) used
-the default scalar schedules. The [0.3.0 cooperative results](docs/cooperative-results.md)
-show a 1.177x and 1.179x geometric mean over the same 30 entries against
-stock NVCC. The median case is close to parity. A few large improvements
-account for much of the gain. Only the RTX 4080 Laptop GPU has runtime evidence.
+CSR loop. Use fresh output directories for each run. See the
+[benchmark protocol](docs/benchmarks.md) for compiler flags, independent
+GPU checks and timing, and the [0.2.0 results](docs/ada-results.md) for
+the default scalar schedules.
 
 ## License
 
