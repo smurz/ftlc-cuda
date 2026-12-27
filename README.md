@@ -90,7 +90,9 @@ times are diagnostic only. No GPU execution or speedup is claimed.
 
 ## License
 
-[MIT + NO CLAUDE License, MITNC-1.0](LICENSE). This is the
-[No Claude variant](https://github.com/the-shop/mitnc/blob/main/versions/MITNC-1.0/LICENSE).
+This project is distributed under the [MIT + No Capture License](LICENSE)
+(MITNC-1.1, `LicenseRef-MITNC-1.1`). The [upstream license](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+defines the exclusions and the conditions for independent use of AI services in Section 2.
+
 FTLC and NVIDIA CUDA tools are external dependencies with their own licenses.
 This project is independent of their maintainers.
