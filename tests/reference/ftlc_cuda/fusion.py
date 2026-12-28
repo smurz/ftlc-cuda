@@ -5,8 +5,8 @@ import re
 
 from .extensions import IDENTIFIER
 from .ir import Instruction, KernelBody, function, parse_blocks
-from .matching import Matcher, Pattern
-from .patterns import INDEX, WORD_SHIFT, address, below
+from .matching import Block, Matcher, Pattern
+from .patterns import INDEX, NORMALIZE_EXP, WORD_SHIFT, address, below, read, write
 from .reduction_rules import STRIDED_SUM
 from .source import Kernel, Parameter, parameter
 
@@ -117,6 +117,17 @@ class Pipeline:
         self.inputs.append(param)
         return self.emit(self.head, param.kind, "Arg", f"#{slot}")
 
+    def indirect_offset(self, label):
+        indices = self.argument("unsigned*", label)
+        ptr = self.emit(self.active, "i64", "Add", indices, self.offset)
+        index = self.emit(self.active, "i64", "Load.i32", ptr)
+        return self.emit(self.active, "i64", "Shl", index, WORD_SHIFT)
+
+    def gather(self):
+        source = self.argument("float*", "src")
+        ptr = self.emit(self.active, "i64", "Add", source, self.indirect_offset("read_index"))
+        return self.emit(self.active, "f32", "Load.sf32", ptr)
+
     def append(self, stage, number, previous):
         incoming = stage.params[0].symbol
         if previous is not None and (stage.params[0].spec != "float*" or incoming not in stage.loads.values()):
@@ -151,14 +162,15 @@ class Pipeline:
             bindings[inst.result] = self.emit(self.active, "f32", inst.op, *args)
         return resolve(stage.result)
 
-    def finish(self, name, result):
+    def finish(self, name, result, scatter=False):
+        offset = self.indirect_offset("write_index") if scatter else self.offset
         output = self.argument("float*", "dst")
         count = self.argument("unsigned", "n")
         live = self.emit(self.head, "i32", "Ult", self.index, count)
         self.head.append(Instruction("", "", "CondBr", (live, "b1", "b2")))
         if self.stride:
             return self.reduction(name, output, count, result)
-        addr = self.emit(self.active, "i64", "Add", output, self.offset)
+        addr = self.emit(self.active, "i64", "Add", output, offset)
         self.active.append(Instruction("", "", "Store.f32", (addr, result)))
         self.active.append(Instruction("", "", "Br", ("b2",)))
         blocks = dict(b0=self.head, b1=self.active, b2=[Instruction("", "", "Ret", ())])
@@ -187,13 +199,25 @@ class Pipeline:
         return kernel, KernelBody(dict(b0=self.head, b1=loop, b2=done), kernel.inputs)
 
 
-def is_partial_sum(kernel, ir):
+def indexed_rule(*effects):
+    return Pattern(dict(src="float*", index="unsigned*", dst="float*", count="unsigned"),
+                   dict(entry=Block(below(INDEX, "count", ("copy",))), copy=Block(effects=effects)))
+
+
+LOOKUP = ("slot", ("i64", "Load.i32", address("index", INDEX)))
+GATHER = indexed_rule(LOOKUP, read("x", "src", "slot", wide=True), write("dst", INDEX, "x"))
+SCATTER = indexed_rule(read("x", "src", INDEX), LOOKUP, write("dst", "slot", "x", wide=True))
+
+
+def matches(kernel, ir, rule):
+    if kernel is None:
+        return False
     params = [p for p in kernel.inputs if not p.builtin]
-    if [p.spec for p in params] != ["float*", "float*", "unsigned"]:
+    if [p.spec for p in params] != list(rule.parameters.values()):
         return False
     body = KernelBody(parse_blocks(function(ir, kernel.signature)), kernel.inputs)
-    roles = STRIDED_SUM.bind(body)
-    return bool(roles and [roles[k] for k in ("src", "dst", "count")] == [p.symbol for p in params])
+    roles = rule.bind(body)
+    return bool(roles and [roles[k] for k in rule.parameters] == [p.symbol for p in params])
 
 
 def fuse(ir, kernels, requests):
@@ -208,18 +232,28 @@ def fuse(ir, kernels, requests):
             raise ValueError(f"invalid or duplicate fusion request {request}")
         occupied.add(name)
         last = available.get(stages[-1])
-        reduce = last is not None and is_partial_sum(last, ir)
-        if reduce:
+        reduce = matches(last, ir, STRIDED_SUM)
+        scatter = matches(last, ir, SCATTER)
+        normalize = matches(last, ir, NORMALIZE_EXP)
+        if reduce or scatter or normalize:
             stages.pop()
         pipeline = Pipeline(reduce)
         result = None
         for number, key in enumerate(stages):
             if key not in available:
                 raise ValueError(f"unknown fusion stage {key!r}")
+            if number == 0 and matches(available[key], ir, GATHER):
+                result = pipeline.gather()
+                continue
             try:
                 if key not in checked:
                     checked[key] = inspect_stage(available[key], ir)
                 result = pipeline.append(checked[key], number, result)
             except (KeyError, IndexError, ValueError) as exc:
                 raise ValueError(f"cannot fuse {key}: {exc}") from exc
-        yield pipeline.finish(name, result)
+        if normalize:
+            from .normalize import NormalizedBody
+            body = NormalizedBody(pipeline, result)
+            yield Kernel(name, body.inputs, ""), body
+        else:
+            yield pipeline.finish(name, result, scatter)

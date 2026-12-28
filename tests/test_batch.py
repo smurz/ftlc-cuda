@@ -125,7 +125,7 @@ class BatchTests(unittest.TestCase):
             self.assertEqual((serial / file).read_bytes(), (self.output / file).read_bytes())
 
     def test_bad_environment_tool(self):
-        env = dict(os.environ, FTLC=str(self.compiler))
+        env = dict(os.environ, FTLC=str(self.compiler), PYTHONPATH=str(EXAMPLES.parent / "tests/reference"))
         for data in (b"invalid", b""):
             self.compiler.write_bytes(data)
             proc = subprocess.run([sys.executable, "-B", "-m", "ftlc_cuda", str(EXAMPLES / "saxpy.cu"),

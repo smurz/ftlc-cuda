@@ -32,18 +32,18 @@ def reverse_tile():
     """
 
 
-def strided_sum():
+def strided_sum(depth=STREAM_DEPTH):
     # Keep the source's addition order. Bound the lookahead before 32-bit indexing.
     yield f"""
         mul.hi.u32 %u_high, %u_blocks, %u_threads;
         setp.ne.u32 %p_bad, %u_high, 0;
         @%p_bad bra.uni ftlc_scalar;
         mul.lo.u32 %u_stride, %u_blocks, %u_threads;
-        setp.gt.u32 %p_bad, %u_stride, {INDEX_LIMIT // STREAM_DEPTH};
+        setp.gt.u32 %p_bad, %u_stride, {INDEX_LIMIT // depth};
         @%p_bad bra.uni ftlc_scalar;
         setp.gt.u32 %p_bad, %u_count, {INDEX_LIMIT};
         @%p_bad bra.uni ftlc_scalar;
-        mul.lo.u32 %u_step, %u_stride, {STREAM_DEPTH};
+        mul.lo.u32 %u_step, %u_stride, {depth};
         mad.lo.u32 %u_i, %u_block, %u_threads, %u_thread;
         mad.wide.u32 %a_out, %u_i, 4, %a_dst;
         mov.f32 %f_total, 0f00000000;
@@ -60,7 +60,7 @@ def strided_sum():
         setp.ge.u32 %p_tail, %u_last, %u_count;
         @%p_tail bra stream_tail;
     """
-    yield from stream_chunk(STREAM_DEPTH, False)
+    yield from stream_chunk(depth, False)
     yield """
         mov.u32 %u_i, %u_next;
         bra stream_loop;

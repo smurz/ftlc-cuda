@@ -1,10 +1,10 @@
 # FTLC CUDA command line
 
-These examples use the 0.7 development tree. Install it with `python3 -m pip install -e .`.
+These examples use the 0.8 development tree. Build it with `make`.
 The [0.6.0 CLI](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/cli.md) covers the released wheel.
 Follow the [setup instructions](../README.md#build-a-kernel), run the commands
 from the repository root and keep the pinned `FTLC` environment variable set.
-The console command and `python3 -m ftlc_cuda` accept the same arguments.
+Put `build` on your command path or use `./build/ftlc-cuda`.
 
 ## Build one file
 
@@ -31,11 +31,47 @@ the tools on `PATH`. For the optional fallback, NVCC must recognize
 the input's headers, flags and target. Compiler verification and
 assembly errors stop the build. Keep inputs and tools trusted.
 
+## Reuse unchanged work
+
+```bash
+ftlc-cuda --batch --cooperative examples/*.cu --cache-dir artifacts/cache -o artifacts/first
+ftlc-cuda --batch --cooperative examples/*.cu --cache-dir artifacts/cache -o artifacts/next -v
+```
+
+Use a private local cache you trust. It stores compiler outputs, including
+executable GPU code. Checksums detect damaged entries. Anyone with write
+access could replace an entry and its checksum. The caller controls cleanup.
+
+The driver verifies the pinned FTLC executable even for hits. Adapted CUDA
+source and the frontend identity determine IR reuse. PTX also depends on
+the input, IR, native executable, architecture,
+guards, fusion requests, schedule and unroll settings. CUBIN reuse requires
+matching PTX, target, assembler binary and flags. `-v` prints hits and misses.
+`--keep` can inspect a cached single-file build. NVCC fallback and PTX input
+cannot use the cache. Without `--cache-dir` every source is compiled.
+
+## Select a schedule profile
+
+Use `--cooperative --tuning-profile profile.json` for a workload with a
+[measured profile](optimization-08.md). For example, this file selects
+16-lane softmax groups wherever the exact row pattern matches on Ada.
+
+```json
+{"arch":"sm_89","schedules":{"normalize_exp":{"group":16}}}
+```
+
+Overrides apply to every matching entry regardless of input size. Use a
+separate build for a different workload distribution. A profile mismatch,
+duplicate option or unsupported value stops compilation. An explicit
+`--unroll` takes priority. The driver never searches or opens a GPU during
+compilation. See [supported settings](../src/json.c).
+
 ## Compile a batch
 
-Pass independent CUDA files together to share Python startup and the verified
-FTLC executable. By default, one file is built at a time. Every source gets a fresh frontend
-invocation and its own output file. No compiled results are cached.
+Pass independent CUDA files together to share process startup and the verified
+FTLC executable. The default is one file at a time. Each source has its own
+output file and invokes the frontend separately unless `--cache-dir`
+provides a verified IR hit.
 
 ```bash
 ftlc-cuda --batch --jobs 4 --cooperative -arch=sm_89 examples/*.cu -o artifacts/images
@@ -121,8 +157,11 @@ route a launch to the scalar path.
 The [statistics examples](../examples/extra/statistics.cu) add row-wise
 L1 and L-infinity distances, sums of absolute products, positive sums and
 positive squared norms, sums of cubes and fourth powers, weighted sums of
-squares and sums of pairwise minima and maxima. This brings the number
-of recognized schedules to 25. Inputs and intermediate values should be
+squares and sums of pairwise minima and maxima. The
+[column reductions](../examples/extra/columns.cu) cover 15 transforms
+with a different memory layout and bring the count to 40.
+Their last arguments are `out, columns, rows`. Use a row-major input
+and one logical thread per column. Inputs and intermediate values should be
 finite. Floating-point reassociation can change results near cancellation.
 
 ## Guarded specialization

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 in development
+
+- FTLC 0.4.26 builds the C17 driver and PTX backend. Make replaces wheel
+  installation in the development checkout. The test oracle remains under
+  `tests/reference`. See the [migration steps](README.md#build-a-kernel).
+- Added content-checked IR, PTX and CUBIN caching, bounded tuning profiles,
+  15 column reductions, and fusion for gather, scatter and row softmax.
+- [0.8 results and reproduction](docs/optimization-08.md) separate compilation,
+  kernel execution, tuning and multi-launch comparisons.
+
 ## 0.7.0 in development
 
 - `--batch -j N` compiles independent files concurrently. The default

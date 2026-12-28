@@ -6,7 +6,7 @@ MV_GROUP = 8  # Each subgroup keeps eight output rows in flight.
 MV_FRAGMENTS = 3  # A 24-column tile reduced register use in the Ada trial.
 
 
-def matvec():
+def matvec(fragments=MV_FRAGMENTS):
     # One full-warp CTA with more than half its rows live amortizes vector reuse.
     yield """
         shr.u32 %u_half, %u_threads, 1;
@@ -29,9 +29,9 @@ def matvec():
         mov.u32 %u_k, %u_lane;
     mv_loop:
     """
-    yield from column_tile()
+    yield from column_tile(fragments)
     yield f"""
-        add.u32 %u_k, %u_k, {MV_GROUP * MV_FRAGMENTS};
+        add.u32 %u_k, %u_k, {MV_GROUP * fragments};
         setp.lt.u32 %p_more, %u_k, %u_rows;
         @%p_more bra mv_loop;
         setp.eq.u32 %p_head, %u_lane, 0;
@@ -46,9 +46,9 @@ def matvec():
     yield "ret;"
 
 
-def column_tile():
+def column_tile(fragments):
     # The vector fragment is loaded once for every group of matrix rows.
-    for i in range(MV_FRAGMENTS):
+    for i in range(fragments):
         yield f"""
         add.u32 %u_col{i}, %u_k, {i*MV_GROUP};
         setp.lt.u32 %p_live{i}, %u_col{i}, %u_rows;
@@ -57,7 +57,7 @@ def column_tile():
         @%p_live{i} ld.global.f32 %f_v{i}, [%a_vec{i}];
         """
     for t in range(MV_GROUP):
-        for i in range(MV_FRAGMENTS):
+        for i in range(fragments):
             yield f"""
             and.pred %p_read, %p_live{i}, %p_active{t};
             add.u32 %u_idx, %u_base{t}, %u_col{i};
@@ -66,6 +66,6 @@ def column_tile():
             @%p_read ld.global.f32 %f_a{t}_{i}, [%a_val];
             """
     for t in range(MV_GROUP):
-        for i in range(MV_FRAGMENTS):
+        for i in range(fragments):
             yield f"mul.rn.f32 %f_value, %f_a{t}_{i}, %f_v{i};"
             yield f"add.rn.f32 %f_sum{t}, %f_sum{t}, %f_value;"

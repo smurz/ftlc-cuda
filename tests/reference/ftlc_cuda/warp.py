@@ -117,8 +117,8 @@ def inclusive_scan():
     """
 
 
-def sparse_dot():
-    yield from row_grid(SPARSE_GROUP, cache_offsets=True)
+def sparse_dot(group=SPARSE_GROUP, depth=PREFETCH):
+    yield from row_grid(group, cache_offsets=True)
     yield f"""
         shfl.sync.idx.b32 %u_start, %u_lo, %u_owner, {WARP-1}, {FULL_MASK};
         shfl.sync.idx.b32 %u_end, %u_hi, %u_owner, {WARP-1}, {FULL_MASK};
@@ -128,9 +128,9 @@ def sparse_dot():
         sub.u32 %u_length, %u_end, %u_start;
     dot_chunk:
     """
-    for i in range(PREFETCH):
+    for i in range(depth):
         yield f"""
-        add.u32 %u_k{i}, %u_lane, {SPARSE_GROUP*i};
+        add.u32 %u_k{i}, %u_lane, {group*i};
         setp.lt.u32 %p_live{i}, %u_k{i}, %u_length;
         add.u32 %u_at{i}, %u_start, %u_k{i};
         mad.wide.u32 %a_col{i}, %u_at{i}, 4, %a_columns;
@@ -138,20 +138,20 @@ def sparse_dot():
         @%p_live{i} ld.global.u32 %u_col{i}, [%a_col{i}];
         @%p_live{i} ld.global.f32 %f_weight{i}, [%a_weight{i}];
         """
-    for i in range(PREFETCH):
+    for i in range(depth):
         yield f"""
         @%p_live{i} mad.wide.u32 %a_x{i}, %u_col{i}, 4, %a_vector;
         @%p_live{i} ld.global.f32 %f_x{i}, [%a_x{i}];
         @%p_live{i} fma.rn.f32 %f_sum, %f_weight{i}, %f_x{i}, %f_sum;
         """
-    chunk = SPARSE_GROUP * PREFETCH
+    chunk = group * depth
     yield f"""
         setp.gt.u32 %p_more, %u_length, {chunk};
         add.u32 %u_start, %u_start, {chunk};
         sub.u32 %u_length, %u_length, {chunk};
         @%p_more bra dot_chunk;
     """
-    yield from reduce_warp("add.rn.f32", "%f_sum", SPARSE_GROUP)
+    yield from reduce_warp("add.rn.f32", "%f_sum", group)
     yield """
         setp.eq.u32 %p_writer, %u_lane, 0;
         mad.wide.u32 %a_out, %u_row, 4, %a_dst;
@@ -160,34 +160,37 @@ def sparse_dot():
     yield advance()
 
 
-def normalize_exp():
+def normalize_exp(group=DENSE_GROUP, mapper=None):
     yield f"""
         setp.gt.u32 %p_bad, %u_width, {DENSE_LIMIT};
         @%p_bad bra.uni ftlc_scalar;
         setp.eq.u32 %p_bad, %u_width, 0;
         @%p_bad bra.uni ftlc_scalar;
     """
-    yield from row_grid(DENSE_GROUP)
+    yield from row_grid(group)
     yield f"setp.gt.u32 %p_wide, %u_width, {NARROW_LIMIT};"
     yield "@%p_wide bra.uni wide_row;"
-    yield from probabilities(NARROW_LIMIT // DENSE_GROUP)
+    yield from probabilities(NARROW_LIMIT // group, group, mapper)
     yield "wide_row:"
-    yield from probabilities(DENSE_LIMIT // DENSE_GROUP)
+    yield from probabilities(DENSE_LIMIT // group, group, mapper)
 
 
-def probabilities(fragments):
+def probabilities(fragments, group, mapper):
     yield "mov.f32 %f_max, 0fFF800000;"
     for i in range(fragments):
         yield f"""
-        add.u32 %u_col{i}, %u_lane, {DENSE_GROUP*i};
+        add.u32 %u_col{i}, %u_lane, {group*i};
         setp.lt.u32 %p_live{i}, %u_col{i}, %u_width;
         mad.lo.u32 %u_k{i}, %u_row, %u_width, %u_col{i};
-        mad.wide.u32 %a_in{i}, %u_k{i}, 4, %a_input;
         mov.f32 %f_val{i}, 0fFF800000;
-        @%p_live{i} ld.global.f32 %f_val{i}, [%a_in{i}];
-        max.f32 %f_max, %f_max, %f_val{i};
         """
-    yield from reduce_warp("max.f32", "%f_max", DENSE_GROUP)
+        if mapper:
+            yield from mapper(f"%u_k{i}", f"%f_val{i}", f"@%p_live{i} ")
+        else:
+            yield f"mad.wide.u32 %a_in{i}, %u_k{i}, 4, %a_input;"
+            yield f"@%p_live{i} ld.global.f32 %f_val{i}, [%a_in{i}];"
+        yield f"max.f32 %f_max, %f_max, %f_val{i};"
+    yield from reduce_warp("max.f32", "%f_max", group)
     yield "mov.f32 %f_sum, 0f00000000;"
     for i in range(fragments):
         yield f"""
@@ -196,7 +199,7 @@ def probabilities(fragments):
         ex2.approx.ftz.f32 %f_exp{i}, %f_log{i};
         add.rn.f32 %f_sum, %f_sum, %f_exp{i};
         """
-    yield from reduce_warp("add.rn.f32", "%f_sum", DENSE_GROUP)
+    yield from reduce_warp("add.rn.f32", "%f_sum", group)
     yield "rcp.rn.f32 %f_inverse, %f_sum;"
     for i in range(fragments):
         yield f"""

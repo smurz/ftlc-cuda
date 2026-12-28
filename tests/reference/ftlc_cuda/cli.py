@@ -49,6 +49,10 @@ def frontend(kernels, ftlc, work):
 
 def emit_ir(kernels, compiler, work):
     (work / "device.cpp").write_text(adapt(kernels), encoding="utf-8")
+    return run_frontend(compiler, work)
+
+
+def run_frontend(compiler, work):
     command = [compiler, "--emit-ir", "-O3", "-std=c++20", "device.cpp"]
     with subprocess.Popen(command, cwd=work, stdout=subprocess.PIPE, text=True) as proc:
         # Initialize lowering while the frontend parses the first translation unit.
@@ -85,6 +89,51 @@ def fallback(args, work, reason):
     publish(args.output, data)
 
 
+def assemble(args, work, ptx):
+    assembler = executable(args.ptxas)
+
+    def produce():
+        (work / "device.ptx").write_bytes(ptx)
+        # ptxas records options in .note.nv.tkinfo. Keep assembly independent of verbosity.
+        cmd = [assembler, f"-arch={args.arch}", "device.ptx", "-o", "device.cubin", "-v"]
+        proc = subprocess.run(cmd, cwd=work, capture_output=True, text=True)
+        diagnostic = proc.stdout + proc.stderr
+        if proc.returncode:
+            print(diagnostic, end="", file=sys.stderr)
+            proc.check_returncode()
+        result = (work / "device.cubin").read_bytes()
+        if not result.startswith(b"\x7fELF"):
+            raise ValueError("ptxas produced an invalid CUDA image")
+        return result, {"diagnostic": diagnostic}
+
+    result, info = args.cache.cubin(assembler, args.arch, ptx, produce) if args.cache else produce()
+    diagnostic = info["diagnostic"]
+    if args.verbose or "warning" in diagnostic.lower():
+        print(diagnostic, end="", file=sys.stderr)
+    return result
+
+
+def lower(args, kernels, source, ir):
+    from .specialize import discover
+    guards = discover(kernels) if args.auto_specialize else args.specialize_zero
+    if args.verbose and guards:
+        print("guarded parameters", ", ".join(guards), file=sys.stderr)
+
+    def produce():
+        from .backend import translate
+        schedules = {}
+        ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, guards,
+                        args.unroll, args.cooperative, schedules, args.fuse, args.tuning)
+        return ptx.encode("ascii"), schedules
+
+    ptx, schedules = args.cache.ptx(source, ir, args, guards, produce) if args.cache else produce()
+    if args.cooperative and args.verbose:
+        print("cooperative entries", len(schedules), file=sys.stderr)
+        for name, rule in schedules.items():
+            print("cooperative schedule", name, "->", rule, file=sys.stderr)
+    return ptx
+
+
 def compile_file(args, compiler=None):
     if args.source.resolve() == args.output.resolve():
         raise ValueError("output would overwrite the source")
@@ -111,48 +160,41 @@ def compile_file(args, compiler=None):
             names = ", ".join([*(k.name for k in kernels), *(s.partition("=")[0] for s in args.fuse)])
             if compiler is None:
                 compiler = verified_compiler(args.ftlc, work, args.prepared)
-            ir = emit_ir(kernels, compiler, work)
+            if args.cache:
+                adapted = adapt(kernels)
+                (work / "device.cpp").write_text(adapted, encoding="utf-8")
+                ir = args.cache.ir(adapted, FTLC_SHA256, lambda: (run_frontend(compiler, work).encode(), {}))
+            else:
+                ir = emit_ir(kernels, compiler, work)
             front = perf_counter()
             if args.keep:
                 shutil.copyfile(work / "device.cpp", args.keep / "device.cpp")
                 (args.keep / "device.ir").write_text(ir, encoding="utf-8")
-            from .backend import translate
-            from .specialize import discover
-            guards = discover(kernels) if args.auto_specialize else args.specialize_zero
-            if args.verbose and guards:
-                print("guarded parameters", ", ".join(guards), file=sys.stderr)
             try:
-                schedules = {}
-                ptx = translate(ir, kernels, args.arch, not args.no_ptx_opt, guards,
-                                args.unroll, args.cooperative, schedules, args.fuse).encode("ascii")
-                if args.cooperative and args.verbose:
-                    print("cooperative entries", len(schedules), file=sys.stderr)
-                    for name, rule in schedules.items():
-                        print("cooperative schedule", name, "->", rule, file=sys.stderr)
+                ptx = lower(args, kernels, source, ir)
             except ValueError as exc:
                 return fallback(args, work, exc)
         translated = perf_counter()
         if args.keep:
             (args.keep / "device.ptx").write_bytes(ptx)
-        result = ptx
-        if not args.ptx:
-            (work / "device.ptx").write_bytes(ptx)
-            cmd = [executable(args.ptxas), f"-arch={args.arch}", "device.ptx", "-o", "device.cubin"]
-            # ptxas records options in .note.nv.tkinfo. Keep assembly independent of log verbosity.
-            proc = subprocess.run([*cmd, "-v"], cwd=work, capture_output=True, text=True)
-            diagnostic = proc.stdout + proc.stderr
-            if args.verbose or proc.returncode or "warning" in diagnostic.lower():
-                print(diagnostic, end="", file=sys.stderr)
-            proc.check_returncode()
-            result = (work / "device.cubin").read_bytes()
-            if not result.startswith(b"\x7fELF"):
-                raise ValueError("ptxas produced an invalid CUDA image")
+        result = ptx if args.ptx else assemble(args, work, ptx)
         assembled = perf_counter()
         publish(args.output, result)
     if args.verbose:
         print("entries", names, file=sys.stderr)
         print(f"frontend {front-start:.4f}s, PTX {translated-front:.4f}s, "
               f"assembly {assembled-translated:.4f}s", file=sys.stderr)
+
+
+def estimate_cost(source):
+    # Start loop-heavy multi-entry modules early to avoid a lone assembler at the end.
+    try:
+        text = source.read_bytes()
+    except OSError:
+        # Leave input diagnostics to the compiler, even if the scheduler cannot inspect a file.
+        return (0, 0, 0)
+    loops = text.count(b"for") + text.count(b"while")
+    return (loops * text.count(b"__global__"), loops, len(text))
 
 
 def compile_batch(args):
@@ -188,9 +230,11 @@ def compile_batch(args):
             from concurrent.futures import ThreadPoolExecutor
 
             # Wait for running tools before removing the verified copy or staging area.
+            pending = sorted(zip(args.sources, outputs, strict=True),
+                             key=lambda pair: estimate_cost(pair[0]), reverse=True)
             pool = ThreadPoolExecutor(max_workers=min(args.jobs, len(outputs)))
             try:
-                for _ in pool.map(compile_one, args.sources, outputs):
+                for _ in pool.map(compile_one, *zip(*pending)):
                     pass
             finally:
                 pool.shutdown(wait=True, cancel_futures=True)
@@ -227,6 +271,8 @@ def compile_stream(args):
 def main(argv=None, prepared=None):
     parser = argparse.ArgumentParser(prog="ftlc-cuda", description=__doc__)
     parser.add_argument("sources", type=Path, nargs="*", metavar="source")
+    parser.add_argument("--cache-dir", type=Path, help="reuse IR, PTX and CUBINs in a trusted private directory")
+    parser.add_argument("--tuning-profile", type=Path, metavar="JSON", help="schedule settings from benchmarks.tune")
     parser.add_argument("--worker", action="store_true", help="accept one JSON path pair per line on stdin")
     parser.add_argument("--batch", action="store_true", help="compile sources into a new output directory")
     parser.add_argument("-j", "--jobs", type=int, help="maximum simultaneous batch compilations (default 1)")
@@ -254,6 +300,18 @@ def main(argv=None, prepared=None):
     try:
         args = parser.parse_intermixed_args(argv)
         args.prepared = prepared
+        args.cache = None
+        if args.cache_dir:
+            from .cache import Cache
+            if args.fallback_nvcc or args.optimize_ptx:
+                raise ValueError("--cache-dir requires CUDA input without NVCC fallback")
+            args.cache = Cache(args.cache_dir, args.verbose)
+        args.tuning = None
+        if args.tuning_profile:
+            from .tuning import read_profile
+            if not args.cooperative or args.no_ptx_opt or args.optimize_ptx or args.fallback_nvcc:
+                raise ValueError("--tuning-profile requires cooperative CUDA without NVCC fallback")
+            args.tuning = read_profile(args.tuning_profile, args.arch)
         if args.jobs is not None and (not args.batch or args.jobs < 1):
             raise ValueError("--jobs requires --batch and a positive integer")
         if args.jobs is None:

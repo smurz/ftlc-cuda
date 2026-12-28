@@ -6,14 +6,14 @@ from math import isfinite
 from pathlib import Path
 from statistics import geometric_mean, median
 
-from . import ARMS, CYCLE, SUITES
+from . import ARMS, CYCLE, NORMALIZED, PARTIAL, SUITES
 from .build import verify
-from .measure import fixture, geometry
-from ..cases import SIZES
+from .measure import fixture, geometry, workloads
 from ..report import ratio, require
 from ..run import DEFAULT_BATCH, orders
 
 GOAL = 1.30  # Versus the original sequence, confined to this separate experiment.
+INDEXED_GOAL = 4.0  # Longer chains amortize the indirect loads over five or six launches.
 CONFIRM_PAIRS = (24, 32)  # Three and four balanced cycles, respectively.
 COMPARISONS = (("stock", "fused"), ("ftlc", "fused"), ("manual", "fused"), ("stock", "ftlc"))
 
@@ -32,11 +32,13 @@ def validate(records, config):
     count = head["pairs"]
     require(count == 0 if head["check_only"] else count > 0 and count % CYCLE == 0, "invalid count")
     results = {}
-    for size in SIZES:
+    for size in workloads(suite, head['check_only']):
         for name in SUITES[suite]:
             key = f"{size}/{name}"
             case, _, plans = fixture(size, head["seed"], name)
-            layout = {"partial_grid": list(geometry(case, name).grid)} if suite == "map-reduce" else {}
+            layout = {"partial_grid": list(geometry(case, name).grid)} if name in PARTIAL else {}
+            if name in NORMALIZED:
+                layout["row_grid"] = list(geometry(case, name).grid)
             read("case", key=key, grid=list(case.grid), block=list(case.block),
                  plans=json.loads(json.dumps(plans)), **layout)
             for arm in ARMS:
@@ -76,7 +78,8 @@ def confirm(runs):
     require(len({(h["device"], h["arch"], h["driver"]) for h, _ in runs}) == 1, "different GPUs")
     require(len({h["seed"] for h, _ in runs}) == len(runs), "duplicate seeds")
     require(tuple(h["pairs"] for h, _ in runs) == CONFIRM_PAIRS, "incorrect pair counts")
-    require(all(scores(rows)[0] >= GOAL for _, rows in runs), "pipeline target missed")
+    goal = INDEXED_GOAL if runs[0][0]["suite"] in ("indexed", "normalized") else GOAL
+    require(all(scores(rows)[0] >= goal for _, rows in runs), "pipeline target missed")
 
 
 if __name__ == "__main__":

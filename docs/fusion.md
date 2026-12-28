@@ -7,7 +7,7 @@ entry once in place of the chain. The compiler cannot infer which kernels
 the host launches or which buffers it keeps.
 
 ```bash
-python3 -m ftlc_cuda examples/elementwise.cu -arch=sm_89 -O3 --cooperative \
+ftlc-cuda examples/elementwise.cu -arch=sm_89 -O3 --cooperative \
   --fuse mix_relu=mix,relu \
   --fuse mix_loss=mix,relu,squared_error \
   --fuse bounded_loss=mix,clamp_unit,relu,squared_error \
@@ -45,7 +45,7 @@ three global loads and a single global store.
   writes, synchronization or callbacks between stages.
 * The first version accepts straight-line arithmetic and supported
   min, max and exponential calls inside the guard. It rejects stencils,
-  gathers, in-place updates, additional stores, nested branches and
+  arbitrary indirect loads, in-place updates, additional stores, nested branches and
   cross-thread operations. An unrecognized IR shape fails compilation
   and preserves the previous output. The caller may continue to launch
   the original entries without `--fuse`.
@@ -64,7 +64,7 @@ sum. Combine sources into one translation unit and use the checkout.
 ```bash
 mkdir -p artifacts
 cat examples/elementwise.cu examples/grid_stride.cu > artifacts/chain.cu
-python3 -m ftlc_cuda artifacts/chain.cu --cooperative -arch=sm_89 \
+ftlc-cuda artifacts/chain.cu --cooperative -arch=sm_89 \
   --fuse partial_loss=mix,relu,squared_error,partial_sums -o artifacts/chain.cubin
 ```
 
@@ -175,3 +175,34 @@ python -B -m benchmarks.run --gpu --suite fusion --reference stock --build artif
 python -B -m benchmarks.run --gpu --suite fusion --reference stock --build artifacts/fusion01 --batch 64 --pairs 32 --seed 193357 --output artifacts/b-fusion01.jsonl
 python -B -m benchmarks.fusion.report --build artifacts/fusion01 --confirm artifacts/a-fusion01.jsonl artifacts/b-fusion01.jsonl
 ```
+## Indexed chains and row normalization in 0.8
+
+```bash
+cat examples/elementwise.cu examples/indexed.cu examples/grid_stride.cu examples/softmax.cu > artifacts/chain.cu
+ftlc-cuda artifacts/chain.cu --cooperative -arch=sm_89 \
+  --fuse indexed_loss=gather,mix,relu,squared_error,partial_sums \
+  --fuse permuted_loss=gather,mix,clamp_unit,relu,squared_error,scatter \
+  --fuse indexed_softmax=gather,mix,clamp_unit,relu,softmax -o artifacts/chain.cubin
+```
+
+The compiler matches each terminal or indirect access by typed operations and
+argument roles. The first stage may read `x[read_index[i]]`. Only the last
+stage may write `dst[write_index[i]]`. Both index arrays use unsigned 32-bit
+elements. The caller guarantees that reads are in range, scatter indices form
+a permutation, and all address arithmetic fits. Launch all logical elements
+when replacing a full scatter. A prefix launch only writes its indexed subset.
+
+| Entry | Arguments in order | Launch |
+| --- | --- | --- |
+| `indexed_loss` | x, read_index, y, alpha, target, dst, n | Same grid as partial_sums |
+| `permuted_loss` | x, read_index, y, alpha, target, write_index, dst, n | One thread per element |
+| `indexed_softmax` | x, read_index, y, alpha, dst, rows, width | Same 1D grid as softmax |
+
+Softmax requires positive width. Set the preceding element count to
+`rows * width`. Supply disjoint buffers and finite logits. With cooperative
+scheduling and full warps, the fused entry retains mapped logits in registers
+for widths up to 64. Masked lanes skip every load in the prefix. Wider rows
+and irregular block sizes use three serial traversals of the prefix per row.
+This can increase the cost of an expensive input transformation.
+The [0.8 evaluation](optimization-08.md) reports separate comparisons with
+unfused launches and with one manually combined NVCC kernel.

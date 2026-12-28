@@ -28,7 +28,7 @@ def matrix_rule():
 MATMUL = matrix_rule()
 
 
-def matmul():
+def matmul(depth=DEPTH):
     yield f"""
         mov.u32 %u_height, %ntid.y;
         setp.ne.u32 %p_bad, %u_height, {SIDE};
@@ -62,10 +62,10 @@ def matmul():
         yield f"setp.lt.u32 %p_col{j}, %u_col{j}, %u_n;"
         yield f"selp.u32 %u_begin{j}, %u_col{j}, 0, %p_col{j};"
     yield "mov.u32 %u_k, 0;"
-    yield f"sub.u32 %u_stop, %u_n, {DEPTH-1};"
+    yield f"sub.u32 %u_stop, %u_n, {depth-1};"
     yield "product_loop:"
-    yield from tile(DEPTH)
-    yield f"add.u32 %u_k, %u_k, {DEPTH};"
+    yield from tile(depth)
+    yield f"add.u32 %u_k, %u_k, {depth};"
     yield "setp.lt.u32 %p_more, %u_k, %u_stop;"
     yield "@%p_more bra.uni product_loop;"
     yield "setp.eq.u32 %p_end, %u_k, %u_n;"

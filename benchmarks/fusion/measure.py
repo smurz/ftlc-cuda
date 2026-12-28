@@ -9,11 +9,12 @@ import time
 
 import numpy as np
 
-from . import ARMS, PIPELINES, REDUCTIONS, SUITES
+from . import ARMS, CHAINS, NORMALIZED, PARTIAL, SUITES
 from .build import verify
 from ..buffers import Buffers
 from ..cases import Case, SIZES, STRIDE_BLOCKS, THREADS, ceildiv
 from ..driver import Driver, PTR
+from ..extended import ROW_WIDTH
 
 ALPHA = 0.25  # Dyadic inputs keep contraction differences exact in this fixture.
 RADIUS = 16  # Include values on both sides of the activation and clamp boundaries.
@@ -22,18 +23,37 @@ FILL = -9999.0  # Outside the range of each output.
 FUSED = ("manual", "fused")
 
 
+# Cross the fragment boundary and the scalar fallback, without changing timed sizes.
+WIDTH_CHECKS = {f"width{w}": w for w in (1, 7, 48, 49, 64, 65, 97)}
+
+
+def workloads(suite, check_only):
+    return (*SIZES, *WIDTH_CHECKS) if check_only and suite == "normalized" else tuple(SIZES)
+
+
 def fixture(size, seed, name):
-    n = SIZES[size]
+    width = WIDTH_CHECKS.get(size, ROW_WIDTH)
+    n = SIZES["edge" if size in WIDTH_CHECKS else size]
+    rows = ceildiv(n, width)
+    if name in NORMALIZED:
+        n = rows * width
     rng = np.random.default_rng(seed)
     x, y, target = rng.integers(-RADIUS, RADIUS + 1, size=(3, n), dtype=np.int32).astype(np.float32) / SCALE
-    reduction = name in REDUCTIONS
-    stages = REDUCTIONS[name] if reduction else PIPELINES[name]
+    reduction = name in PARTIAL
+    stages = CHAINS[name]
     slots = STRIDE_BLOCKS * THREADS if reduction else n
-    inputs = dict(x=x, y=y, alpha=ALPHA)
+    inputs = dict(x=x)
+    if "gather" in stages:
+        inputs["read_index"] = rng.permutation(n).astype(np.uint32)
+    inputs.update(y=y, alpha=ALPHA)
     if "squared_error" in stages:
         inputs["target"] = target
+    if "scatter" in stages:
+        inputs["write_index"] = rng.permutation(n).astype(np.uint32)
     values = dict(inputs, dst=np.full(slots, FILL, np.float32), n=n)
-    fused_args = list(values)
+    if name in NORMALIZED:
+        values.update(rows=rows, width=width)
+    fused_args = [key for key in values if name not in NORMALIZED or key != "n"]
     expected = {}
     calls = []
     previous = None
@@ -41,12 +61,24 @@ def fixture(size, seed, name):
         out = "dst" if stage == stages[-1] else stage
         if out != "dst":
             values[out] = np.full(n, FILL, np.float32)
-        if stage == "mix":
-            args = ("x", "y", out, "alpha", "n")
-            result = ALPHA * x + (1 - ALPHA) * y
+        if stage == "gather":
+            args = ("x", "read_index", out, "n")
+            result = x[inputs["read_index"]]
+        elif stage == "scatter":
+            args = (previous, "write_index", out, "n")
+            result = np.empty_like(x)
+            result[inputs["write_index"]] = expected[previous]
+        elif stage == "mix":
+            args = (previous or "x", "y", out, "alpha", "n")
+            result = ALPHA * expected.get(previous, x) + (1 - ALPHA) * y
         elif stage == "squared_error":
             args = (previous, "target", out, "n")
             result = np.square(expected[previous] - target)
+        elif stage == "softmax":
+            args = (previous, out, "rows", "width")
+            logits = expected[previous].astype(np.float64).reshape(rows, width)
+            probs = np.exp(logits - logits.max(axis=1, keepdims=True))
+            result = (probs / probs.sum(axis=1, keepdims=True)).astype(np.float32).ravel()
         elif stage == "partial_sums":
             args = (previous, out, "n")
             padding = (-n) % slots
@@ -63,8 +95,12 @@ def fixture(size, seed, name):
         expected[out] = result
         calls.append((stage, args))
         previous = out
+    if name in NORMALIZED:
+        # Keep the width last for the shared probability checker.
+        values["width"] = values.pop("width")
     positions = {label: i for i, label in enumerate(values)}
-    case = Case(name, "elementwise", name, tuple(values.values()), positions["dst"], expected.pop("dst"),
+    entry = "softmax" if name in NORMALIZED else name
+    case = Case(name, "elementwise", entry, tuple(values.values()), positions["dst"], expected.pop("dst"),
                 (ceildiv(n, THREADS), 1, 1))
     scratch = {positions[key]: array for key, array in expected.items()}
     plans = {}
@@ -76,7 +112,10 @@ def fixture(size, seed, name):
 
 def geometry(case, entry):
     # Producers must cover all elements. Both terminal reductions own identical slots.
-    if entry in REDUCTIONS or entry == "partial_sums":
+    if entry in NORMALIZED or entry == "softmax":
+        rows = case.expected.size // case.args[-1]
+        return replace(case, grid=(ceildiv(rows, THREADS), 1, 1))
+    if entry in PARTIAL or entry == "partial_sums":
         return replace(case, grid=(STRIDE_BLOCKS, 1, 1))
     return case
 
@@ -84,7 +123,9 @@ def geometry(case, entry):
 def run_case(driver, stack, images, args, log, size, name, orders):
     case, scratch, plans = fixture(size, args.seed, name)
     key = f"{size}/{name}"
-    layout = {"partial_grid": geometry(case, name).grid} if name in REDUCTIONS else {}
+    layout = {"partial_grid": geometry(case, name).grid} if name in PARTIAL else {}
+    if name in NORMALIZED:
+        layout["row_grid"] = geometry(case, name).grid
     log("case", key=key, grid=case.grid, block=case.block, plans=plans, **layout)
     buffers = Buffers(driver, stack, case)
     graphs = {}
@@ -148,11 +189,12 @@ def measure(args, orders):
                 log("start", suite=args.suite, seed=args.seed, arch=driver.arch, device=driver.name,
                     driver=driver.version, build=build, batch=args.batch, check_only=args.check_only,
                     pairs=0 if args.check_only else args.pairs, time=time.time())
-                for size in SIZES:
+                sizes = workloads(args.suite, args.check_only)
+                for size in sizes:
                     for name in pipelines:
                         with ExitStack() as stack:
                             run_case(driver, stack, images, args, log, size, name, orders)
-            log("complete", count=len(SIZES) * len(pipelines), time=time.time())
+            log("complete", count=len(sizes) * len(pipelines), time=time.time())
         except BaseException as exc:
             log("FAIL", reason=repr(exc))
             raise

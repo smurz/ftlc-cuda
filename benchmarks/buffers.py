@@ -56,7 +56,7 @@ class Buffers:
             result = actual[GUARD_BYTES:-GUARD_BYTES].view(self.case.args[index].dtype)
             if expected.shape != result.shape or expected.dtype != result.dtype:
                 raise ValueError("oracle shape or dtype mismatch")
-            if self.case.entry == "softmax":
+            if index == self.case.out and self.case.entry == "softmax":
                 self.case.verify_softmax(result)
                 continue
             if not np.isfinite(result).all() or not np.array_equal(result, expected):

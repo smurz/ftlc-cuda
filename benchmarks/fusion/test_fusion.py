@@ -14,7 +14,7 @@ except ImportError:
     np = None
 
 if np is not None:
-    from . import ARMS, CYCLE, PIPELINES, REDUCTIONS
+    from . import ARMS, CYCLE, INDEXED, PIPELINES, REDUCTIONS
     from .measure import fixture, geometry
     from .report import scores, validate
     from ..cases import SIZES
@@ -25,9 +25,9 @@ if np is not None:
 class FusionHarness(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("FTLC"), "requires the pinned frontend")
     def test_stage_arguments_and_intermediates(self):
-        from ftlc_cuda.backend import translate
-        from ftlc_cuda.cli import frontend
-        from ftlc_cuda.source import parse
+        from tests.reference.ftlc_cuda.backend import translate
+        from tests.reference.ftlc_cuda.cli import frontend
+        from tests.reference.ftlc_cuda.source import parse
         from tests.ptx_model import launch
 
         source = Path(__file__).resolve().parents[2] / "examples" / "elementwise.cu"
@@ -49,20 +49,24 @@ class FusionHarness(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("FTLC"), "requires the pinned frontend")
     def test_partial_reduction_launches(self):
-        from ftlc_cuda.backend import translate
-        from ftlc_cuda.cli import frontend
-        from ftlc_cuda.source import parse
+        self.check_chains("map-reduce", REDUCTIONS)
+        self.check_chains("indexed", INDEXED)
+
+    def check_chains(self, suite, chains):
+        from tests.reference.ftlc_cuda.backend import translate
+        from tests.reference.ftlc_cuda.cli import frontend
+        from tests.reference.ftlc_cuda.source import parse
         from tests.ptx_model import launch
         from .build import sources
 
-        kernels = parse(sources("map-reduce")["ftlc"].decode())
+        kernels = parse(sources(suite)["ftlc"].decode())
         with tempfile.TemporaryDirectory() as tmp:
             ir = frontend(kernels, os.environ["FTLC"], Path(tmp))
-        requests = [key + "=" + ",".join(stages) for key, stages in REDUCTIONS.items()]
+        requests = [key + "=" + ",".join(stages) for key, stages in chains.items()]
         ptx = translate(ir, kernels, "sm_89", fusions=requests)
         # Force multiple grid-stride iterations on the small CPU interpreter fixture.
         with patch("benchmarks.fusion.measure.STRIDE_BLOCKS", 1):
-            for name in REDUCTIONS:
+            for name in chains:
                 case, scratch, plans = fixture("edge", 0, name)
                 for arm in ("ftlc", "fused"):
                     values = [a.tolist() if isinstance(a, np.ndarray) else a for a in case.args]
@@ -73,6 +77,45 @@ class FusionHarness(unittest.TestCase):
                     for i, expected in scratch.items():
                         reference = expected if arm == "ftlc" else case.args[i]
                         self.assertEqual(values[i], reference.tolist())
+
+    def test_signed_scratch_and_probabilities_have_distinct_oracles(self):
+        from ..buffers import Buffers, GUARD_BYTES
+        from ..driver import PTR
+
+        class Memory:
+            def __init__(self):
+                self.data = {}
+
+            def malloc(self, stack, size):
+                return PTR(len(self.data) + 1)
+
+            def upload(self, ptr, array):
+                self.data[ptr.value] = array.copy()
+
+            def download(self, ptr, array):
+                array[:] = self.data[ptr.value]
+
+        case, scratch, _ = fixture("edge", 0, "indexed_softmax")
+        memory = Memory()
+        buffers = Buffers(memory, None, case)
+
+        def value(index):
+            ptr, _ = buffers.arrays[index]
+            return memory.data[ptr.value][GUARD_BYTES:-GUARD_BYTES].view(np.float32)
+
+        value(case.out)[:] = case.expected
+        for index, result in scratch.items():
+            value(index)[:] = result
+        first = next(iter(scratch))
+        self.assertLess(scratch[first].min(), 0)
+        buffers.verify(1, intermediates=scratch)
+        value(first)[0] = np.nextafter(scratch[first][0], np.float32(10))
+        with self.assertRaisesRegex(ValueError, "indexed_softmax"):
+            buffers.verify(1, intermediates=scratch)
+        value(first)[:] = scratch[first]
+        value(case.out)[0] = -1
+        with self.assertRaisesRegex(ValueError, "probabilities"):
+            buffers.verify(1, intermediates=scratch)
 
     def test_protocol_and_faults(self):
         config = dict(arch="sm_89")

@@ -14,6 +14,7 @@ import tempfile
 from time import perf_counter
 
 from . import SUITES
+from ..native import compiler
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "elementwise.cu"
@@ -29,15 +30,22 @@ def digest(data):
 def sources(suite="fusion"):
     base = (ROOT / "examples" / MODULE).read_bytes()
     manual = "manual.cu"
-    if suite == "map-reduce":
+    if suite in ("map-reduce", "indexed"):
         base += b"\n" + (ROOT / "examples/grid_stride.cu").read_bytes()
         manual = "manual_reduction.cu"
+    if suite == "indexed":
+        base += b"\n" + (ROOT / "examples/indexed.cu").read_bytes()
+        manual = "manual_indexed.cu"
+    if suite == "normalized":
+        for source in ("indexed", "softmax"):
+            base += b"\n" + (ROOT / "examples" / (source + ".cu")).read_bytes()
+        manual = "manual_normalized.cu"
     return dict(ftlc=base, stock=base + b"\n" + Path(__file__).with_name(manual).read_bytes())
 
 
 def options(arch, suite="fusion"):
     flags = [arg for key, stages in SUITES[suite].items() for arg in ("--fuse", key + "=" + ",".join(stages))]
-    return dict(ftlc=["-m", "ftlc_cuda", "-O3", "--cooperative", *flags, "-arch=" + arch],
+    return dict(ftlc=["-O3", "--cooperative", *flags, "-arch=" + arch],
                 stock=["-std=c++20", "--cubin", "-O3", "-arch=" + arch])
 
 
@@ -48,12 +56,14 @@ def order(i):
 def build(out, arch, timed, suite="fusion"):
     out.mkdir(parents=True)
     data, flags = sources(suite), options(arch, suite)
-    tools = dict(ftlc=sys.executable, stock=os.environ.get("NVCC", "nvcc"))
+    tools = dict(ftlc="./ftlc-cuda", stock=os.environ.get("NVCC", "nvcc"))
     config = dict(suite=suite, arch=arch, inputs={k: digest(v) for k, v in data.items()}, flags=flags, binaries={},
                   tools=tools, python=sys.version, rounds=ROUNDS if timed else 0)
     with tempfile.TemporaryDirectory() as folder, (out / "samples.jsonl").open("x") as log:
         work = Path(folder)
-        shutil.copytree(ROOT / "ftlc_cuda", work / "ftlc_cuda", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(compiler(), work / "ftlc-cuda")
+        (work / "ftlc-cuda").chmod(0o500)
+        config["driver_sha256"] = digest((work / "ftlc-cuda").read_bytes())
         shutil.copyfile(os.environ["FTLC"], work / "ftlc")
         env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1", FTLC=str(work / "ftlc"))
         env.pop("PYTHONPATH", None)
@@ -104,7 +114,15 @@ def verify(out, timed=False):
     for key, stages in SUITES[suite].items():
         body = ptx.split(".visible .entry " + key + "(")[1].split("}")[0]
         reads = 3 if "squared_error" in stages else 2  # Two mix inputs and an optional target.
-        if body.count("st.global.") != 1 or body.count("ld.global.") != reads:
+        reads += stages.count("gather") + stages.count("scatter")
+        writes = 1
+        if stages[-1] == "softmax":
+            from tests.reference.ftlc_cuda.warp import DENSE_GROUP, DENSE_LIMIT, NARROW_LIMIT
+            # Both warp paths and the three traversals of the scalar fallback.
+            fragments = (NARROW_LIMIT + DENSE_LIMIT) // DENSE_GROUP
+            reads *= fragments + 3
+            writes += fragments
+        if body.count("st.global.") != writes or body.count("ld.global.") != reads:
             raise ValueError("unexpected memory traffic for " + key)
     rows = iter(json.loads(line) for line in (out / "samples.jsonl").read_text().splitlines())
     samples = {key: [] for key in TOOLS}

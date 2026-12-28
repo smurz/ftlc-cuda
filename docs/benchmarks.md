@@ -1,11 +1,11 @@
 # Comparing FTLC and NVCC
 
-Run from the 0.7 development checkout with the virtual environment active.
+Run from the 0.8 development checkout after building the native driver.
 Use the [0.6.0 protocol](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/benchmarks.md)
 to reproduce the previous release.
 
 ```bash
-python3 -m pip install '.[bench]'
+python3 -m pip install 'numpy>=2'
 mkdir -p artifacts
 ```
 
@@ -28,6 +28,11 @@ and install NumPy 2 or later in the Windows Python environment.
 Fusion uses a dedicated build, four arms and multiples of eight pairs.
 Follow its own instructions. The single-kernel commands below use the
 standard build and multiples of six pairs. Keep the suites separate.
+
+The [0.8 protocol](optimization-08.md) includes the optional warm-cache
+comparison, per-device profile selection and the indexed and normalized
+chains. The tools use `build/ftlc-cuda` or the executable named by
+`FTLC_CUDA`.
 
 ## Compile without a GPU
 
@@ -64,7 +69,7 @@ Batch mode measures one CLI invocation per compiler over the same 17
 independent CUDA files. Each invocation creates 17 CUBINs. Both compilers
 use `-O3` and one serial process at a time. The working directories are
 fresh and source files are staged before starting the clock. FTLC includes
-Python startup and validation of the executable. NVCC uses its native
+native driver startup and verification of the pinned frontend. NVCC uses its native
 multi-input command. Neither compiler reuses a previously compiled module.
 
 Each compiler first establishes its own per-file image hashes outside
@@ -75,7 +80,7 @@ process exit. The harness verifies every output against the corresponding
 per-file hash after stopping the clock.
 
 The score is the median of the six paired wall-time ratios (NVCC / FTLC).
-The serial performance thresholds are 7× for a batch and 3× for separate
+The serial performance thresholds are 10× for a batch and 4× for separate
 invocations. For the latter, omit `--batch`
 and use a fresh directory in both timing commands. A missed target causes
 `verify_timing.py` to exit nonzero after reporting the score. The verifier
@@ -96,7 +101,7 @@ FTLC runs one CLI with a bounded worker pool. The NVCC arm uses the same
 concurrency limit with one process per source. Both clocks include worker
 startup and shutdown. The reader checks the declared limit, invocation
 order and all output hashes. The parallel score is independent of both
-serial thresholds. A result at or below parity fails this comparison.
+serial thresholds. Four jobs have a separate 7× target.
 
 ### Cooperative mode
 
@@ -106,11 +111,11 @@ Keep the same NVCC flags. Start a new output directory for this build.
 The generated entry includes the ordinary scalar lowering and guards for
 unsupported dimensions. Inspect the entry count in each FTLC build log.
 See [the 0.6 evaluation](optimization-06.md) for flags, restrictions
-and the two-run protocol. The 0.7 performance check requires both a 1.35×
+and the two-run protocol. The 0.8 performance check requires both a 1.35×
 geometric mean and a 1.05× median in each run. A missed performance
 target produces a nonzero exit even when every output is correct. `--suite distances`
 selects four additional row reductions. `--suite statistics` selects ten more.
-Both suites have separate scores. The confirmation tool rejects them as inputs
+`--suite columns` selects the 15 column operations. Each suite has a separate score. The confirmation tool rejects them as inputs
 to the original comparison. Use the v0.5.0 checkout to
 reproduce the [previous release](optimization-05.md).
 

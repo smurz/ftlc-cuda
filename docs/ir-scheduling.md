@@ -1,4 +1,4 @@
-# Cooperative scheduling in 0.4.0
+# Cooperative scheduling
 
 The compiler selects a guarded GPU implementation from the typed IR emitted
 by FTLC 0.4.26. Selection is opt-in. It requires independent outputs,
@@ -9,7 +9,7 @@ Use the scalar path if the order or exceptional values matter.
 ## Try a histogram
 
 Set `FTLC` as shown in the [build instructions](../README.md#build-a-kernel).
-This example only needs Python and the pinned frontend.
+Build the C17 driver with `make` and put `build` on `PATH`. No GPU is required.
 
 ```bash
 mkdir -p artifacts
@@ -22,7 +22,7 @@ extern "C" __global__ void tally(const unsigned *items, unsigned n,
     if (key < size) atomicAdd(&bins[key], 1);
 }
 CU
-python3 -m ftlc_cuda artifacts/tally.cu --cooperative -v --ptx \
+ftlc-cuda artifacts/tally.cu --cooperative -v --ptx \
   -arch=sm_89 -o artifacts/tally.ptx
 ```
 
@@ -32,9 +32,9 @@ the input graph add `--keep` with a fresh directory and open `device.ir`.
 
 ## How selection works
 
-The [rules](../ftlc_cuda/patterns.py) describe complete computations using
+The [rules](../src/rules.inc) describe complete computations using
 named blocks, typed operations, ordered memory effects and the values
-carried by each control-flow edge. The [matcher](../ftlc_cuda/matching.py)
+carried by each control-flow edge. The [matcher](../src/matching.c)
 walks the graph and binds each parameter role to a distinct ABI slot. It
 never reads the CUDA function body. It can follow reversed integer guards,
 forwarding branches, multiple exits, commuted integer additions and products,
@@ -91,8 +91,8 @@ results](cooperative-results.md) describe the original benchmark and
 its limitations. They do not establish runtime performance or correctness
 for the new source variants.
 
-Run from a checkout with the benchmark dependencies, FTLC and CUDA tools
-configured. Use a fresh directory for each build.
+For the historical numbers, run from the [0.4.0 checkout](https://github.com/smurz/ftlc-cuda/tree/v0.4.0)
+with the benchmark dependencies, FTLC and CUDA tools configured. Use a fresh directory for each build.
 
 ```bash
 python3 -B -m unittest discover -v

@@ -2,6 +2,7 @@
 
 import re
 
+from .columns import COLUMNS, column
 from .matvec import matvec
 from .patterns import HISTOGRAM, INCLUSIVE_SCAN, NORMALIZE_EXP, SPARSE_DOT, TRANSPOSE
 from .reduction_rules import (MATVEC, REVERSE, ROW_DISTANCE, ROW_DOT, ROW_L1, ROW_MAX,
@@ -147,7 +148,7 @@ def transpose():
     """
 
 
-def schedule(body, code):
+def schedule(body, code, tuning=None):
     for pattern, emit in ((HISTOGRAM, histogram), (SPARSE_DOT, sparse_dot),
                           (NORMALIZE_EXP, normalize_exp), (TRANSPOSE, transpose),
                           (INCLUSIVE_SCAN, inclusive_scan), (REVERSE, reverse_tile),
@@ -157,11 +158,17 @@ def schedule(body, code):
                           (ROW_L1, row_l1), (ROW_MAX_ABS, row_max_abs)):
         args = pattern.bind(body)
         if args:
-            return version(pattern, args, emit, code), emit.__name__
+            settings = (tuning or {}).get(emit.__name__, {})
+            options = {k: v for k, v in settings.items() if k != "unroll"}
+            return version(pattern, args, lambda: emit(**options), code), emit.__name__
     for name, pattern in STATISTICS.items():
         args = pattern.bind(body)
         if args:
             return version(pattern, args, lambda: dense_row(name), code), name
+    for name, (pattern, operation) in COLUMNS.items():
+        args = pattern.bind(body)
+        if args:
+            return version(pattern, args, lambda: column(operation), code), name
     return code, None
 
 
@@ -183,6 +190,10 @@ def version(pattern, args, emit, code):
     instructions.extend(["mov.u32 %u_block, %ctaid.x;", "mov.u32 %u_blocks, %nctaid.x;",
                          "mov.u32 %u_threads, %ntid.x;", "mov.u32 %u_thread, %tid.x;"])
     instructions.extend(line.strip() for part in parts for line in part.splitlines() if line.strip())
+    return declare_registers([*instructions, "ftlc_scalar:", *code])
+
+
+def declare_registers(instructions):
     regs = sorted(set(REGISTERS.findall("\n".join(instructions))))
     declarations = [f".reg .{KINDS[kind]} %{kind}_{key};" for kind, key in regs]
-    return [*declarations, *instructions, "ftlc_scalar:", *code]
+    return [*declarations, *instructions]

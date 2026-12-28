@@ -3,10 +3,12 @@
 from functools import lru_cache
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import re
 import unittest
 
+from benchmarks.native import compiler
 from ftlc_cuda.backend import translate
 from ftlc_cuda.cli import frontend
 from ftlc_cuda.cooperative import schedule
@@ -25,11 +27,22 @@ def compile_ir(kernels):
         return frontend(kernels, os.environ["FTLC"], Path(temp))
 
 
+@lru_cache(maxsize=None)
 def lowered(text):
     kernels = parse(text)
     kernel = kernels[-1]
-    blocks = parse_blocks(function(compile_ir(tuple(kernels)), kernel.signature))
+    ir = compile_ir(tuple(kernels))
+    blocks = parse_blocks(function(ir, kernel.signature))
     code, _ = schedule(KernelBody(blocks, kernel.inputs), ["ret;"])
+    # Compare the entire native module, including fallbacks and rejected matches.
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "variant.cu"
+        dest = source.with_suffix(".ptx")
+        source.write_text(text)
+        subprocess.run([compiler(), source, "--cooperative", "--ptx", "-o", dest], check=True)
+        expected = translate(ir, kernels, "sm_89", unroll=None, cooperative=True)
+        if dest.read_text() != expected:
+            raise AssertionError(f"native PTX differs for {kernel.name} in {text}")
     return "\n".join(code)
 
 
@@ -174,6 +187,10 @@ class Cooperative(unittest.TestCase):
             "block_reverse": {"block_reverse": "reverse_tile"},
             "grid_stride": {"partial_sums": "strided_sum"},
         }
+        columns = ("column_norm2", *[key.replace("row_", "column_")
+                                    for source in ("extra/distances", "extra/statistics")
+                                    for key in expected[source]])
+        expected["extra/columns"] = {k: k for k in columns}
         for name, rules in expected.items():
             kernels = tuple(parse((ROOT / (name + ".cu")).read_text()))
             ir = compile_ir(kernels)
@@ -186,6 +203,17 @@ class Cooperative(unittest.TestCase):
                 head = f".visible .entry {entry}("
                 fallback = fast.split(head)[1].split("}")[0].split("ftlc_scalar:")[1].strip()
                 self.assertTrue(plain.split(head)[1].split("}")[0].strip().endswith(fallback))
+
+    def test_columns_require_both_strides_and_the_original_transform(self):
+        source = (ROOT / "extra/columns.cu").read_text()
+        for old, new, bad in (("k * columns", "k * rows", "column_norm2"),
+                              ("x[i] * y[i]", "x[i] + y[i]", "column_dot"),
+                              ("y[i]", "y[column]", "column_sum_min")):
+            self.assertIn(old, source)
+            kernels = tuple(parse(source.replace(old, new)))
+            chosen = {}
+            translate(compile_ir(kernels), kernels, "sm_89", cooperative=True, schedules=chosen)
+            self.assertNotIn(bad, chosen)
 
     def test_statistics_reject_changed_graphs(self):
         source = (ROOT / "extra/statistics.cu").read_text()

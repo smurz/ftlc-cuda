@@ -40,12 +40,16 @@ def prepare(args, work):
         raise ValueError("expected examples and a positive even pair count")
     for f in sources:
         shutil.copyfile(f, work / f.name)
-    shutil.copytree(ROOT / "ftlc_cuda", work / "ftlc_cuda", ignore=shutil.ignore_patterns("__pycache__"))
+    sys.path.insert(0, str(ROOT))
+    from benchmarks.native import compiler
+    native = work / "ftlc-cuda"
+    shutil.copy2(compiler(), native)
+    native.chmod(0o500)
     binary = os.environ.get("FTLC", "ftlc")
     shutil.copyfile(binary if Path(binary).is_file() else shutil.which(binary), work / "ftlc")
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1", FTLC=str(work / "ftlc"))
     env.pop("PYTHONPATH", None)
-    tools = {"ftlc": [sys.executable, "-m", "ftlc_cuda", "-O3"],
+    tools = {"ftlc": [str(native), "-O3"],
              "nvcc": [os.getenv("NVCC", "nvcc"), "-std=c++20", "--cubin", "-O3"]}
     if args.cooperative:
         tools["ftlc"].append("--cooperative")
@@ -54,7 +58,7 @@ def prepare(args, work):
     version = subprocess.check_output([tools["nvcc"][0], "--version"], text=True, env=env)
     metadata = dict(nvcc=version, python=sys.version, tools=tools, arch=args.arch, pairs=args.pairs,
                     sources={f.name: digest(f) for f in sources}, ftlc=digest(work / "ftlc"),
-                    package={f.name: digest(f) for f in (work / "ftlc_cuda").iterdir() if f.is_file()})
+                    driver=digest(native), package={f.name: digest(f) for f in (ROOT / "src").iterdir() if f.is_file()})
     metadata["batch"] = args.batch
     metadata["jobs"] = args.jobs
     (args.out / "config.json").write_text(json.dumps(metadata, indent=2))
@@ -120,11 +124,8 @@ def batch_benchmark(args, work, log):
             for name in names:
                 shutil.copyfile(work / name, folder / name)
             if key == "ftlc":
-                # Import the already warmed package from the common parent.
-                env_tool = dict(env, PYTHONPATH=str(work))
                 options, output = ["--batch", "-o", "images"], folder / "images"
             else:
-                env_tool = env
                 options, output = [], folder
             command = [*tools[key], arch, *options, *names]
             processes = 1
@@ -135,7 +136,7 @@ def batch_benchmark(args, work, log):
                     processes = args.jobs
                     command = [[*tools[key], arch, name] for name in names]
             start = perf_counter()
-            procs = run_batch(command, folder, env_tool, processes)
+            procs = run_batch(command, folder, env, processes)
             ms = (perf_counter() - start) * MS_PER_SECOND
             images = {f.name: digest(f) for f in output.glob("*.cubin")}
             print(json.dumps(dict(pair=i, tool=key, command=command, ms=ms, images=images,

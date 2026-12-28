@@ -10,12 +10,12 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests/reference"))
 from ftlc_cuda.backend import ARCHITECTURES
 from ftlc_cuda.source import parse
 
 
-# The complete example build must exercise all 25 rules in cooperative mode.
+# The complete example build must exercise all 40 rules in cooperative mode.
 SCHEDULES = dict(block_reverse="reverse_tile", block_scan="inclusive_scan", csr_spmv="sparse_dot",
                  row_dot="row_dot", row_distance2="row_distance2", row_l1="row_l1",
                  row_max_abs="row_max_abs", partial_sums="strided_sum", histogram="histogram",
@@ -23,7 +23,12 @@ SCHEDULES = dict(block_reverse="reverse_tile", block_scan="inclusive_scan", csr_
                  softmax="normalize_exp", transpose="transpose")
 SCHEDULES.update({name: name for name in (
     "row_l1_distance", "row_linf_distance", "row_abs_dot", "row_relu_sum", "row_relu_norm2",
-    "row_moment3", "row_moment4", "row_weighted_norm2", "row_sum_min", "row_sum_max")})
+    "row_moment3", "row_moment4", "row_weighted_norm2", "row_sum_min", "row_sum_max",
+    "column_norm2", "column_dot", "column_distance2",
+    "column_l1", "column_max_abs", "column_l1_distance",
+    "column_linf_distance", "column_abs_dot", "column_relu_sum",
+    "column_relu_norm2", "column_moment3", "column_moment4",
+    "column_weighted_norm2", "column_sum_min", "column_sum_max")})
 
 
 def verify(directory, targets, nvcc_guard=False, cooperative=False):

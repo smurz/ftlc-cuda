@@ -34,7 +34,8 @@ def main():
     parser.add_argument("--out", required=True, type=Path, help="fresh directory for logs and cubins")
     parser.add_argument("--nvcc", default=os.getenv("NVCC", "nvcc"))
     sys.path.insert(0, str(ROOT))
-    from ftlc_cuda.backend import ARCHITECTURES
+    from benchmarks.native import ARCHITECTURES, compiler
+    driver = str(compiler())
     parser.add_argument("--arch", nargs="+", choices=ARCHITECTURES, default=ARCHITECTURES)
     parser.add_argument("--unroll", type=int, help="override counted loop width for an ablation")
     parser.add_argument("--cooperative", action="store_true", help="enable cooperative schedules in FTLC")
@@ -42,7 +43,6 @@ def main():
     parser.add_argument("--sources", nargs="+", help="restrict to the given example stems")
     args = parser.parse_args()
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-    os.environ["PYTHONPATH"] = str(ROOT)
     for var in ("FTLC", "PTXAS"):
         if var in os.environ and Path(os.environ[var]).is_file():
             os.environ[var] = str(Path(os.environ[var]).resolve())
@@ -68,7 +68,7 @@ def main():
                 output.mkdir(parents=True)
                 flag = "-arch=" + arch
                 commands = {
-                    "ftlc": [sys.executable, "-B", "-m", "ftlc_cuda", source.name, flag, "-O3", "-v"],
+                    "ftlc": [driver, source.name, flag, "-O3", "-v"],
                     "nvcc": [str(Path(nvcc).resolve()), "-std=c++20", "--cubin", "--fmad=false",
                              flag, "-Xptxas=-v", source.name],
                 }
@@ -85,7 +85,7 @@ def main():
                     subprocess.run([nvcc, "-std=c++20", "--ptx", flag, source.name, "-o", ptx.name],
                                    cwd=work, check=True)
                     shutil.copyfile(ptx, output / ptx.name)
-                    commands["nvguard"] = [sys.executable, "-B", "-m", "ftlc_cuda", ptx.name, flag, "-v",
+                    commands["nvguard"] = [driver, ptx.name, flag, "-v",
                                            "--optimize-ptx", "--specialize-zero", "affine.2",
                                            "--specialize-zero", "affine.4"]
                 for key, command in commands.items():

@@ -110,6 +110,33 @@ class Fusion(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     translate(ir, kernels, "sm_89", fusions=[request])
 
+    def test_index_and_normalization_require_exact_layout(self):
+        source = "\n".join(SOURCE.with_name(name + ".cu").read_text()
+                           for name in ("elementwise", "indexed", "softmax"))
+
+        def compile_chain(text, request, cooperative=True):
+            kernels = parse(text)
+            with tempfile.TemporaryDirectory() as tmp:
+                ir = frontend(kernels, os.environ["FTLC"], Path(tmp))
+            return translate(ir, kernels, "sm_89", fusions=[request], cooperative=cooperative)
+
+        chain = "result=gather,mix,relu,softmax"
+        for cooperative in (False, True):
+            body = compile_chain(source, chain, cooperative).split(".entry result(")[1]
+            self.assertEqual("shfl.sync.bfly" in body, cooperative)
+            self.assertIn("map_store:", body)
+            self.assertEqual(body.split(")")[0].count(".param"), 7)
+        for old, new, request in (("x[index[i]]", "x[index[i] + 1]", chain),
+                                  ("out[index[i]]", "out[index[i] + 1]", "result=mix,scatter"),
+                                  ("/ sum", "* sum", chain),
+                                  ("x[start + i]", "x[i]", chain)):
+            self.assertIn(old, source)
+            with self.assertRaisesRegex(ValueError, "cannot fuse"):
+                compile_chain(source.replace(old, new), request)
+        for request in ("result=relu,gather", "result=scatter,mix", "result=mix,softmax,relu"):
+            with self.assertRaisesRegex(ValueError, "cannot fuse"):
+                compile_chain(source, request)
+
     def test_bad_requests(self):
         for bad in (["new=relu"], ["relu=relu,mix"], ["out=relu,missing"], [REQUEST, REQUEST],
                     ["0bad=mix,relu"], ["trial=mix,relu_backward"], ["out=relu,"]):

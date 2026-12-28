@@ -10,7 +10,7 @@ import numpy as np
 
 from .buffers import Buffers
 from .cases import Case, ceildiv
-from .distances import row_cases, statistics_cases
+from .distances import column_cases, row_cases, statistics_cases
 from .driver import Driver
 from .run import image
 
@@ -168,6 +168,15 @@ def statistics_fixtures():
             yield from statistics_cases(rng, count, width, ((THREADS, ceildiv(count, THREADS)),))
 
 
+def column_fixtures():
+    rng = np.random.default_rng(SEED)
+    # Partial grids, odd blocks, tiny and multiple tiles, masked last tile.
+    columns = 137
+    launches = ((128, 2), (63, 3), (64, 2))
+    for rows in (1, 7, 8, 9, 31, 32, 33, 64, 65, 129):
+        yield from column_cases(rng, columns, rows, launches)
+
+
 def check(driver, case, build):
     with ExitStack() as stack:
         buffers = Buffers(driver, stack, case)
@@ -189,7 +198,7 @@ def main():
     args = parser.parse_args()
     tested = 0
     with Driver() as driver:
-        for case in chain(fixtures(), extra_fixtures(), statistics_fixtures()):
+        for case in chain(fixtures(), extra_fixtures(), statistics_fixtures(), column_fixtures()):
             print(json.dumps(dict(kernel=case.entry, grid=case.grid, block=case.block,
                                   scalars=[arg for arg in case.args if isinstance(arg, int)])), flush=True)
             check(driver, case, args.build)

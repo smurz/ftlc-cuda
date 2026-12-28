@@ -13,10 +13,12 @@ import sys
 from time_compile import DEFAULT_PAIRS, ORDER_SEED, ROOT, file_summary
 
 sys.path.insert(0, str(ROOT))
-from ftlc_cuda.cli import FTLC_SHA256
+from benchmarks.native import compiler, FTLC_SHA256
 
-BATCH_GOAL = 7.0  # Lower bound of the 0.6 full-build target.
-FILE_GOAL = 3.0  # Separate CLI invocations per translation unit.
+BATCH_GOAL = 10.0  # Serial 0.8 target, no cached intermediates.
+PARALLEL_GOAL = 7.0  # Matched four-worker builds.
+PARALLEL_JOBS = 4
+FILE_GOAL = 4.0  # Separate CLI invocations per translation unit.
 MODULES = 17  # Original example corpus.
 TOOLS = ("ftlc", "nvcc")
 
@@ -44,9 +46,10 @@ def verify(directory, build, jobs=1):
     require(jobs > 0 and config.get("jobs", 1) == jobs and (config["batch"] or jobs == 1),
             "mismatched concurrency")
     require(len(names) == MODULES and config["sources"] == sources, "changed corpus")
-    require(config["ftlc"] == FTLC_SHA256 and config["package"] == inventory(ROOT / "ftlc_cuda", False),
+    require(config["ftlc"] == FTLC_SHA256 and config["package"] == inventory(ROOT / "src", False)
+            and config["driver"] == sha256(compiler().read_bytes()).hexdigest(),
             "changed compiler")
-    require(tools["ftlc"][1:] == ["-m", "ftlc_cuda", "-O3", "--cooperative"], "unexpected FTLC flags")
+    require(tools["ftlc"][1:] == ["-O3", "--cooperative"], "unexpected FTLC flags")
     require(tools["nvcc"][1:] == ["-std=c++20", "--cubin", "-O3"], "unexpected NVCC flags")
     require(config["nvcc"].strip() and config["python"].strip(), "missing tool versions")
 
@@ -63,8 +66,7 @@ def verify(directory, build, jobs=1):
 
     if config["batch"]:
         result = batches(names, tools, count, arch, read, check_ftlc, jobs)
-        # Parallel builds have a distinct baseline. Only the serial run scores the 7x gate.
-        goal = BATCH_GOAL if jobs == 1 else None
+        goal = {1: BATCH_GOAL, PARALLEL_JOBS: PARALLEL_GOAL}.get(jobs)
     else:
         result = individual(names, tools, count, arch, read, check_ftlc)
         goal = FILE_GOAL
