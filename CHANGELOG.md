@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0 in development
+
+- `--batch -j N` compiles independent files concurrently. The default
+  remains serial. The output directory appears only after complete success.
+- The Linux driver hashes the first part of a private FTLC image while
+  copying the remainder. The entire staged executable is verified before use.
+- Ten new [row statistics](examples/extra/statistics.cu) bring the total
+  to 25 guarded schedules. CSR uses fused multiply-add on the cooperative
+  path. A smaller matrix-vector tile reduces live registers.
+- A fused pipeline can now end in a grid-stride partial sum. See the
+  [launch contract](docs/fusion.md#fuse-a-grid-stride-sum) and
+  [evaluation](docs/optimization-07.md).
+
 ## [0.6.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.6.0) · 2026-12-28
 
 ### Added

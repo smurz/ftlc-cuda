@@ -5,34 +5,20 @@ rooted at those names, hardware registers, literals or typed ABI parameters.
 Only the rule is traversed recursively, never an unbounded input expression.
 """
 
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, namedtuple
 
 # Only these operations may move across blocks or disappear when unused.
 PURE = {"Arg", "Add", "Mul", "Sub", "Shl", "ZExt", "SExt", "FAdd", "FMul", "FDiv",
         "FSub", "Ult", "Uge", "Ugt", "Ule", "Slt", "Sge", "Sgt", "Sle"}
 
 
-@dataclass(frozen=True)
-class Branch:
-    condition: tuple
-    yes: tuple
-    no: tuple
+Branch = namedtuple("Branch", "condition yes no")
+# Each outgoing edge supplies values for the destination's phi slots in order.
+Block = namedtuple("Block", "end phis effects", defaults=((), (), ()))
 
 
-@dataclass(frozen=True)
-class Block:
-    # Each outgoing edge supplies values for the destination's phi slots in order.
-    end: Branch | tuple = ()
-    phis: tuple = ()
-    effects: tuple = ()
-
-
-@dataclass(frozen=True)
-class Pattern:
-    parameters: dict
-    blocks: dict
-    shared: bool = False
+class Pattern(namedtuple("Pattern", "parameters blocks shared", defaults=(False,))):
+    __slots__ = ()
 
     def bind(self, body):
         params = [p for p in body.inputs if not p.builtin]

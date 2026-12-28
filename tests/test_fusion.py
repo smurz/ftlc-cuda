@@ -78,6 +78,38 @@ class Fusion(unittest.TestCase):
         launch(ptx, "energy", [0.5, x, 2.0, dest, len(x)], (1, 1), (32, 1))
         self.assertEqual(dest, [2 * (v + 0.5)**2 for v in x])
 
+    def test_partial_sums(self):
+        source = SOURCE.read_text() + "\n" + SOURCE.with_name("grid_stride.cu").read_text()
+        request = "partial_loss=mix,relu,squared_error,partial_sums"
+        kernels = parse(source)
+        with tempfile.TemporaryDirectory() as tmp:
+            ir = frontend(kernels, os.environ["FTLC"], Path(tmp))
+        for cooperative in (False, True):
+            ptx = translate(ir, kernels, "sm_89", cooperative=cooperative, fusions=[request])
+            fused = ptx.split(".entry partial_loss(")[1].split("}")[0]
+            self.assertEqual("ld.global.L2::cache_hint.f32" in fused, cooperative)
+            self.assertEqual("mul.f32 " in fused, cooperative)
+            threads = 32
+            for n in (0, 1, 63, 64, 65, 377):
+                with self.subTest(n=n, cooperative=cooperative):
+                    x = [float(i % 9 - 5) for i in range(n)]
+                    y = [float(i % 7 - 3) for i in range(n)]
+                    target = [float(i % 5) for i in range(n)]
+                    terms = [(max(0, a / 4 + b * 0.75) - c)**2 for a, b, c in zip(x, y, target)]
+                    out = [None] * (2 * threads)
+                    launch(ptx, "partial_loss", [x, y, 0.25, target, out, n], (2, 1), (threads, 1))
+                    self.assertEqual(out, [sum(terms[i::len(out)]) for i in range(len(out))])
+        with self.assertRaises(ValueError):
+            translate(ir, kernels, "sm_89", fusions=["wrong=partial_sums,relu"])
+        for old, new in (("i += stride", "i += 1"), ("output[first]", "output[0]"),
+                         ("total += input[i]", "total += input[i] * input[i]")):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                self.assertIn(old, source)
+                kernels = parse(source.replace(old, new))
+                ir = frontend(kernels, os.environ["FTLC"], Path(tmp))
+                with self.assertRaises(ValueError):
+                    translate(ir, kernels, "sm_89", fusions=[request])
+
     def test_bad_requests(self):
         for bad in (["new=relu"], ["relu=relu,mix"], ["out=relu,missing"], [REQUEST, REQUEST],
                     ["0bad=mix,relu"], ["trial=mix,relu_backward"], ["out=relu,"]):

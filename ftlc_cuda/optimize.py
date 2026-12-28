@@ -55,11 +55,17 @@ def reuse_predicates(lines):
 
 
 def stream_output(body, code, *, fused_ada=False):
-    """Prefer retaining inputs for acyclic maps with several reads and one write."""
+    """Retain inputs for acyclic maps and compiler-generated map reductions."""
     visited = set()
     for label in body.blocks:
         if not body.predecessors[label].issubset(visited):
-            return code
+            if not fused_ada:
+                return code
+            # Only a verified terminal partial sum creates a cycle in a fused entry.
+            # Cooperative mode permits the assembler to contract adjacent FP32 ops.
+            code = [line.replace("mul.rn.f32 ", "mul.f32 ").replace("add.rn.f32 ", "add.f32 ")
+                    for line in code]
+            break
         visited.add(label)
     reads = [i for i, line in enumerate(code) if line.startswith("ld.global.")]
     writes = [i for i, line in enumerate(code) if line.startswith("st.global.")]

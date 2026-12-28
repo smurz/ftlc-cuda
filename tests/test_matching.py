@@ -1,6 +1,5 @@
 """Standalone graph checks. No compiler, CUDA toolkit or device required."""
 
-from dataclasses import replace
 from pathlib import Path
 import re
 import unittest
@@ -60,7 +59,7 @@ class MatchTests(unittest.TestCase):
         renamed = re.sub(r"([%b])(\d+)", lambda m: m[1] + str(100 + int(m[2])), GRAPH)
         self.assertEqual(bind(renamed), expected)
         # There is no source-text shortcut in either direction.
-        kernel = replace(KERNEL, body="")
+        kernel = KERNEL._replace(body="")
         ir = "func " + kernel.signature + " {\n" + GRAPH + "}\n"
         self.assertIn("red.shared.add", translate(ir, [kernel], "sm_89", cooperative=True))
         changed = ir.replace("@atomicAdd %18, 1", "@atomicAdd %18, 2")

@@ -63,7 +63,13 @@ class Fixtures(unittest.TestCase):
     def test_separate_suites(self):
         original = list(SUITES["original"]("edge", 0))
         extra = list(SUITES["distances"]("edge", 0))
+        statistics = list(SUITES["statistics"]("edge", 0))
         self.assertEqual(len(original), 33)
+        self.assertEqual(len({c.entry for c in statistics}), 10)
+        self.assertTrue({c.name for c in original + extra}.isdisjoint(c.name for c in statistics))
+        for case in statistics:
+            self.assertEqual(case.source, "extra/statistics")
+            self.assertTrue(np.isfinite(case.expected).all())
         self.assertEqual({case.entry for case in extra},
                          {"row_dot", "row_distance2", "row_l1", "row_max_abs"})
         self.assertTrue({case.name for case in original}.isdisjoint(case.name for case in extra))

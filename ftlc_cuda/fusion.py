@@ -7,6 +7,7 @@ from .extensions import IDENTIFIER
 from .ir import Instruction, KernelBody, function, parse_blocks
 from .matching import Matcher, Pattern
 from .patterns import INDEX, WORD_SHIFT, address, below
+from .reduction_rules import STRIDED_SUM
 from .source import Kernel, Parameter, parameter
 
 CALLS = {"@ftlc_min_f32", "@ftlc_max_f32", "@ftlc_exp_f32"}
@@ -76,21 +77,31 @@ def inspect_stage(kernel, ir):
 class Pipeline:
     """Create a single bounds check, a shared byte offset and one final store."""
 
-    def __init__(self):
+    def __init__(self, reduce):
         self.inputs = []
         self.head = []
         self.active = []
         self.serial = 0
         block, threads, lane = (self.builtin(reg) for reg in ("ctaid.x", "ntid.x", "tid.x"))
+        blocks = self.builtin('nctaid.x') if reduce else None
         self.builtin_count = len(self.inputs)
         start = self.emit(self.head, "i32", "Mul", block, threads)
         self.index = self.emit(self.head, "i32", "Add", start, lane)
-        wide = self.emit(self.active, "i64", "ZExt", self.index)
+        self.stride = self.emit(self.head, "i32", "Mul", blocks, threads) if reduce else None
+        if reduce:
+            # The two loop-carried values acquire their back edges after lowering the maps.
+            self.cursor = self.reserve()
+            self.total = self.reserve()
+        wide = self.emit(self.active, "i64", "ZExt", self.cursor if reduce else self.index)
         self.offset = self.emit(self.active, "i64", "Shl", wide, WORD_SHIFT)
 
-    def emit(self, block, kind, op, *args):
+    def reserve(self):
         result = f"%{self.serial}"
         self.serial += 1
+        return result
+
+    def emit(self, block, kind, op, *args):
+        result = self.reserve()
         block.append(Instruction(result, kind, op, args))
         return result
 
@@ -145,12 +156,44 @@ class Pipeline:
         count = self.argument("unsigned", "n")
         live = self.emit(self.head, "i32", "Ult", self.index, count)
         self.head.append(Instruction("", "", "CondBr", (live, "b1", "b2")))
+        if self.stride:
+            return self.reduction(name, output, count, result)
         addr = self.emit(self.active, "i64", "Add", output, self.offset)
         self.active.append(Instruction("", "", "Store.f32", (addr, result)))
         self.active.append(Instruction("", "", "Br", ("b2",)))
         blocks = dict(b0=self.head, b1=self.active, b2=[Instruction("", "", "Ret", ())])
         kernel = Kernel(name, tuple(self.inputs), "")
         return kernel, KernelBody(blocks, kernel.inputs)
+
+    def reduction(self, name, output, count, value):
+        """Keep the original lane-to-index mapping, order and zero writes by idle lanes."""
+        total = self.emit(self.active, "f32", "FAdd", self.total, value)
+        step = self.emit(self.active, "i32", "Add", self.cursor, self.stride)
+        again = self.emit(self.active, "i32", "Ult", step, count)
+        self.active.append(Instruction("", "", "CondBr", (again, "b1", "b2")))
+        loop = [
+            Instruction(self.cursor, "i32", "Phi", (f"[b0: {self.index}]", f"[b1: {step}]")),
+            Instruction(self.total, "f32", "Phi", ("[b0: 0]", f"[b1: {total}]")),
+            *self.active,
+        ]
+        done = []
+        result = self.emit(done, "f32", "Phi", "[b0: 0]", f"[b1: {total}]")
+        index = self.emit(done, "i64", "ZExt", self.index)
+        offset = self.emit(done, "i64", "Shl", index, WORD_SHIFT)
+        addr = self.emit(done, "i64", "Add", output, offset)
+        done.append(Instruction("", "", "Store.f32", (addr, result)))
+        done.append(Instruction("", "", "Ret", ()))
+        kernel = Kernel(name, tuple(self.inputs), "")
+        return kernel, KernelBody(dict(b0=self.head, b1=loop, b2=done), kernel.inputs)
+
+
+def is_partial_sum(kernel, ir):
+    params = [p for p in kernel.inputs if not p.builtin]
+    if [p.spec for p in params] != ["float*", "float*", "unsigned"]:
+        return False
+    body = KernelBody(parse_blocks(function(ir, kernel.signature)), kernel.inputs)
+    roles = STRIDED_SUM.bind(body)
+    return bool(roles and [roles[k] for k in ("src", "dst", "count")] == [p.symbol for p in params])
 
 
 def fuse(ir, kernels, requests):
@@ -164,7 +207,11 @@ def fuse(ir, kernels, requests):
                 or name.startswith("ftlc_") or len(stages) < MIN_STAGES):
             raise ValueError(f"invalid or duplicate fusion request {request}")
         occupied.add(name)
-        pipeline = Pipeline()
+        last = available.get(stages[-1])
+        reduce = last is not None and is_partial_sum(last, ir)
+        if reduce:
+            stages.pop()
+        pipeline = Pipeline(reduce)
         result = None
         for number, key in enumerate(stages):
             if key not in available:

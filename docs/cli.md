@@ -1,6 +1,7 @@
 # FTLC CUDA command line
 
-These examples use the [0.6.0 source tree](https://github.com/smurz/ftlc-cuda/tree/v0.6.0).
+These examples use the 0.7 development tree. Install it with `python3 -m pip install -e .`.
+The [0.6.0 CLI](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/cli.md) covers the released wheel.
 Follow the [setup instructions](../README.md#build-a-kernel), run the commands
 from the repository root and keep the pinned `FTLC` environment variable set.
 The console command and `python3 -m ftlc_cuda` accept the same arguments.
@@ -33,12 +34,18 @@ assembly errors stop the build. Keep inputs and tools trusted.
 ## Compile a batch
 
 Pass independent CUDA files together to share Python startup and the verified
-FTLC executable. Compilation stays serial. Every source gets a fresh frontend
+FTLC executable. By default, one file is built at a time. Every source gets a fresh frontend
 invocation and its own output file. No compiled results are cached.
 
 ```bash
-ftlc-cuda --batch --cooperative -arch=sm_89 examples/*.cu -o artifacts/images
+ftlc-cuda --batch --jobs 4 --cooperative -arch=sm_89 examples/*.cu -o artifacts/images
 ```
+
+`-j N` or `--jobs N` permits up to N simultaneous file builds. N must be a
+positive integer. Use fewer jobs when a parent build already runs several
+compilers. Each task has its own translation unit and assembler directory.
+A failure cancels pending work and waits for active tools before cleanup.
+Verbose messages from concurrent builds may interleave.
 
 Choose a new directory under an existing parent. The compiler publishes it
 only after the entire batch succeeds. Source stems must be unique. Add
@@ -82,6 +89,9 @@ hand fusion was 1.00×. Large arrays accounted for most of the gain.
 The benchmark replays warm CUDA Graphs with reused inputs.
 See [the contract, timings and limitations](fusion.md).
 
+A final grid-stride sum can consume the maps directly. See the
+[partial-sum ABI and launch example](fusion.md#fuse-a-grid-stride-sum).
+
 ## Cooperative scheduling
 
 ```bash
@@ -107,6 +117,13 @@ the count and each selected rule, such as
 `cooperative schedule csr_spmv -> sparse_dot`. Cache hints alone do not
 count as a scheduled entry. A runtime guard can still
 route a launch to the scalar path.
+
+The [statistics examples](../examples/extra/statistics.cu) add row-wise
+L1 and L-infinity distances, sums of absolute products, positive sums and
+positive squared norms, sums of cubes and fourth powers, weighted sums of
+squares and sums of pairwise minima and maxima. This brings the number
+of recognized schedules to 25. Inputs and intermediate values should be
+finite. Floating-point reassociation can change results near cancellation.
 
 ## Guarded specialization
 

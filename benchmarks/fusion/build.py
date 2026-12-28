@@ -1,4 +1,4 @@
-"""Build equivalent eight-entry CUBINs and record alternating cold CLI invocations."""
+"""Build equivalent pipeline CUBINs and record alternating cold CLI invocations."""
 
 import argparse
 from hashlib import sha256
@@ -13,7 +13,7 @@ import sys
 import tempfile
 from time import perf_counter
 
-from . import PIPELINES
+from . import SUITES
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "elementwise.cu"
@@ -26,13 +26,17 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def sources():
+def sources(suite="fusion"):
     base = (ROOT / "examples" / MODULE).read_bytes()
-    return dict(ftlc=base, stock=base + b"\n" + Path(__file__).with_name("manual.cu").read_bytes())
+    manual = "manual.cu"
+    if suite == "map-reduce":
+        base += b"\n" + (ROOT / "examples/grid_stride.cu").read_bytes()
+        manual = "manual_reduction.cu"
+    return dict(ftlc=base, stock=base + b"\n" + Path(__file__).with_name(manual).read_bytes())
 
 
-def options(arch):
-    flags = [arg for key, stages in PIPELINES.items() for arg in ("--fuse", key + "=" + ",".join(stages))]
+def options(arch, suite="fusion"):
+    flags = [arg for key, stages in SUITES[suite].items() for arg in ("--fuse", key + "=" + ",".join(stages))]
     return dict(ftlc=["-m", "ftlc_cuda", "-O3", "--cooperative", *flags, "-arch=" + arch],
                 stock=["-std=c++20", "--cubin", "-O3", "-arch=" + arch])
 
@@ -41,11 +45,11 @@ def order(i):
     return TOOLS if i % 2 == 0 else TOOLS[::-1]
 
 
-def build(out, arch, timed):
+def build(out, arch, timed, suite="fusion"):
     out.mkdir(parents=True)
-    data, flags = sources(), options(arch)
+    data, flags = sources(suite), options(arch, suite)
     tools = dict(ftlc=sys.executable, stock=os.environ.get("NVCC", "nvcc"))
-    config = dict(arch=arch, inputs={k: digest(v) for k, v in data.items()}, flags=flags, binaries={},
+    config = dict(suite=suite, arch=arch, inputs={k: digest(v) for k, v in data.items()}, flags=flags, binaries={},
                   tools=tools, python=sys.version, rounds=ROUNDS if timed else 0)
     with tempfile.TemporaryDirectory() as folder, (out / "samples.jsonl").open("x") as log:
         work = Path(folder)
@@ -88,7 +92,8 @@ def build(out, arch, timed):
 def verify(out, timed=False):
     config = json.loads((out / "build.json").read_text())
     arch = config["arch"]
-    if (config["inputs"] != {k: digest(v) for k, v in sources().items()} or config["flags"] != options(arch)
+    suite = config.get("suite", "fusion")
+    if (config["inputs"] != {k: digest(v) for k, v in sources(suite).items()} or config["flags"] != options(arch, suite)
             or config["rounds"] not in (0, ROUNDS) or (timed and config["rounds"] != ROUNDS)):
         raise ValueError("changed inputs, flags or round count")
     for key in TOOLS:
@@ -96,7 +101,7 @@ def verify(out, timed=False):
         if not binary.startswith(b"\x7fELF") or digest(binary) != config["binaries"][key]:
             raise ValueError("missing or altered image")
     ptx = (out / "device.ptx").read_text()
-    for key, stages in PIPELINES.items():
+    for key, stages in SUITES[suite].items():
         body = ptx.split(".visible .entry " + key + "(")[1].split("}")[0]
         reads = 3 if "squared_error" in stages else 2  # Two mix inputs and an optional target.
         if body.count("st.global.") != 1 or body.count("ld.global.") != reads:
@@ -106,7 +111,7 @@ def verify(out, timed=False):
     for i in range(-1, config["rounds"]):
         for key in order(i):
             row = next(rows)
-            cmd = [config["tools"][key], *options(arch)[key], MODULE, "-o", key + ".cubin"]
+            cmd = [config["tools"][key], *options(arch, suite)[key], MODULE, "-o", key + ".cubin"]
             if (row["command"] != cmd or (row["pair"], row["tool"]) != (i, key)
                     or row["sha256"] != config["binaries"][key] or not isfinite(row["ms"]) or row["ms"] <= 0):
                 raise ValueError("invalid compilation sample")
@@ -125,5 +130,6 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--arch", default="sm_89")
     parser.add_argument("--time", action="store_true", help="measure six compiler pairs")
+    parser.add_argument("--suite", choices=SUITES, default="fusion")
     args = parser.parse_args()
-    build(args.out.resolve(), args.arch, args.time)
+    build(args.out.resolve(), args.arch, args.time, args.suite)

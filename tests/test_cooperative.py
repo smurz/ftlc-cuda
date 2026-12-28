@@ -167,6 +167,9 @@ class Cooperative(unittest.TestCase):
         expected = {
             "matrix": {"matvec": "matvec", "matmul": "matmul"},
             "extra/distances": {k: k for k in ("row_dot", "row_distance2", "row_l1", "row_max_abs")},
+            "extra/statistics": {k: k for k in (
+                "row_l1_distance", "row_linf_distance", "row_abs_dot", "row_relu_sum", "row_relu_norm2",
+                "row_moment3", "row_moment4", "row_weighted_norm2", "row_sum_min", "row_sum_max")},
             "rows": {"row_max": "row_max", "row_norm2": "row_norm"},
             "block_reverse": {"block_reverse": "reverse_tile"},
             "grid_stride": {"partial_sums": "strided_sum"},
@@ -183,6 +186,20 @@ class Cooperative(unittest.TestCase):
                 head = f".visible .entry {entry}("
                 fallback = fast.split(head)[1].split("}")[0].split("ftlc_scalar:")[1].strip()
                 self.assertTrue(plain.split(head)[1].split("}")[0].strip().endswith(fallback))
+
+    def test_statistics_reject_changed_graphs(self):
+        source = (ROOT / "extra/statistics.cu").read_text()
+        for old, new, rejected in (
+                ("x[i] - y[i]", "x[i] + y[i]", ("row_l1_distance", "row_linf_distance")),
+                ("y[i]", "y[row]", ("row_sum_min", "row_sum_max", "row_abs_dot", "row_weighted_norm2")),
+                ("x[i], 0.0f", "x[i], 1.0f", ("row_relu_sum", "row_relu_norm2")),
+                ("square * square", "square + square", ("row_moment4",)),
+                ("x[i] * x[i] * x[i]", "x[i] * x[i] + x[i]", ("row_moment3",))):
+            self.assertIn(old, source)
+            kernels = tuple(parse(source.replace(old, new)))
+            chosen = {}
+            translate(compile_ir(kernels), kernels, "sm_89", cooperative=True, schedules=chosen)
+            self.assertTrue(set(rejected).isdisjoint(chosen), chosen)
 
     def test_streaming_output(self):
         kernels = tuple(parse((ROOT / "elementwise.cu").read_text()))
@@ -218,7 +235,7 @@ class Cooperative(unittest.TestCase):
             self.assertIn("shr.u32 %remaining, %remaining, 1;", body)
 
     def test_automatic_width_and_explicit_override(self):
-        for name in ("rows", "softmax", "matrix", "csr_spmv", "extra/distances"):
+        for name in ("rows", "softmax", "matrix", "csr_spmv", "extra/distances", "extra/statistics"):
             kernels = tuple(parse((ROOT / (name + ".cu")).read_text()))
             ir = compile_ir(kernels)
             for arch in ("sm_89", "sm_86"):

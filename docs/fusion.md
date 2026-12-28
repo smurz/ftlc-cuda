@@ -31,7 +31,7 @@ three global loads and a single global store.
 * Provide two or more existing entry names from the same translation
   unit, in launch order. The new name must be unique. The result of
   each stage feeds the **first parameter** of the next one.
-* Each stage has a trailing unsigned count and uses the same 1D grid,
+* In a map-only pipeline each stage has a trailing unsigned count and uses the same 1D grid,
   block and count. The compiler checks the typed FTLC guard and verifies
   that every memory operation uses the calling thread's global index.
   A launch that covers only a prefix writes only that prefix.
@@ -55,6 +55,33 @@ three global loads and a single global store.
   schedule gives earlier input streams and the output lower L2
   retention priority, favoring the last two input streams. It is a
   heuristic for repeated calls and does not guarantee cache residency.
+
+## Fuse a grid-stride sum
+
+In the 0.7 development tree, the last stage can be a grid-stride FP32
+sum. Combine sources into one translation unit and use the checkout.
+
+```bash
+mkdir -p artifacts
+cat examples/elementwise.cu examples/grid_stride.cu > artifacts/chain.cu
+python3 -m ftlc_cuda artifacts/chain.cu --cooperative -arch=sm_89 \
+  --fuse partial_loss=mix,relu,squared_error,partial_sums -o artifacts/chain.cubin
+```
+
+Launch `partial_loss(x, y, alpha, target, dst, n)` on the original
+**reduction grid**. Allocate one float in `dst` for each launched thread.
+The thread at index `i` writes the sum of mapped values at indices
+`i, i + stride, ...`, with `stride = blockDim.x * gridDim.x`.
+It writes zero when `i >= n`. A second reduction is still needed for a
+single total. Use a nonzero 1D grid and keep index increments in the
+unsigned 32-bit range. The separate producer launches must cover all
+`n` elements. They can use a different grid from the reduction.
+
+The compiler matches the terminal loop, input, output and lane mapping
+in typed IR. The reduction must take the previous array, output and
+count in that order. The fused loop preserves the lane's accumulation
+order. Cooperative Ada builds also permit FP32 contraction and use L2
+eviction hints. Validate on your inputs if rounding matters.
 
 ## Evaluation
 

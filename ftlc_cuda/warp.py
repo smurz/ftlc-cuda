@@ -142,8 +142,7 @@ def sparse_dot():
         yield f"""
         @%p_live{i} mad.wide.u32 %a_x{i}, %u_col{i}, 4, %a_vector;
         @%p_live{i} ld.global.f32 %f_x{i}, [%a_x{i}];
-        @%p_live{i} mul.rn.f32 %f_product{i}, %f_weight{i}, %f_x{i};
-        @%p_live{i} add.rn.f32 %f_sum, %f_sum, %f_product{i};
+        @%p_live{i} fma.rn.f32 %f_sum, %f_weight{i}, %f_x{i}, %f_sum;
         """
     chunk = SPARSE_GROUP * PREFETCH
     yield f"""

@@ -1,8 +1,7 @@
 """Read FTLC 0.4.26 text IR and lower scalar instructions to PTX."""
 
 import re
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import defaultdict, namedtuple
 
 from .intrinsics import f32, f64, intrinsic
 
@@ -10,12 +9,7 @@ from .intrinsics import f32, f64, intrinsic
 TERMINATORS = {"Br", "CondBr", "Ret"}
 
 
-@dataclass(frozen=True)
-class Instruction:
-    result: str
-    kind: str
-    op: str
-    args: tuple[str, ...]
+Instruction = namedtuple("Instruction", "result kind op args")
 
 
 def function(ir, signature):

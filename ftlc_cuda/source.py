@@ -1,6 +1,6 @@
 """Recognize a deliberately small CUDA grammar. The host frontend owns the kernel bodies."""
 
-from dataclasses import dataclass
+from collections import namedtuple
 from functools import cached_property
 from pathlib import Path
 import re
@@ -26,13 +26,8 @@ def base_type(spec):
     return " ".join(normalized.split())
 
 
-@dataclass(frozen=True)
-class Parameter:
-    declaration: str
-    kind: str
-    symbol: str
-    builtin: str = ""
-    shared_bytes: int = 0
+class Parameter(namedtuple("Parameter", "declaration kind symbol builtin shared_bytes", defaults=("", 0))):
+    """Immutable ABI fields with lazily resolved names and canonical types."""
 
     @cached_property
     def spec(self):
@@ -47,12 +42,8 @@ class Parameter:
         return re.search(IDENTIFIER + r"$", self.declaration)[0]
 
 
-@dataclass(frozen=True)
-class Kernel:
-    name: str
-    inputs: tuple[Parameter, ...]
-    body: str
-    preamble: str = ""
+class Kernel(namedtuple("Kernel", "name inputs body preamble", defaults=("",))):
+    __slots__ = ()
 
     @property
     def signature(self):

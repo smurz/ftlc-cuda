@@ -15,12 +15,15 @@ from ftlc_cuda.backend import ARCHITECTURES
 from ftlc_cuda.source import parse
 
 
-# The complete example build must exercise all 15 rules in cooperative mode.
+# The complete example build must exercise all 25 rules in cooperative mode.
 SCHEDULES = dict(block_reverse="reverse_tile", block_scan="inclusive_scan", csr_spmv="sparse_dot",
                  row_dot="row_dot", row_distance2="row_distance2", row_l1="row_l1",
                  row_max_abs="row_max_abs", partial_sums="strided_sum", histogram="histogram",
                  matmul="matmul", matvec="matvec", row_norm2="row_norm", row_max="row_max",
                  softmax="normalize_exp", transpose="transpose")
+SCHEDULES.update({name: name for name in (
+    "row_l1_distance", "row_linf_distance", "row_abs_dot", "row_relu_sum", "row_relu_norm2",
+    "row_moment3", "row_moment4", "row_weighted_norm2", "row_sum_min", "row_sum_max")})
 
 
 def verify(directory, targets, nvcc_guard=False, cooperative=False):

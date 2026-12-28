@@ -10,7 +10,7 @@ from .report import aggregate, ratio, require, validate
 from .run import DEFAULT_BATCH, image, orders
 
 MEDIAN_GOAL = 1.05  # At least half of the original cases should benefit.
-GOAL = 1.30  # Minimum full-corpus paired speedup against default NVCC.
+GOAL = 1.35  # Minimum 0.7 full-corpus paired speedup against default NVCC.
 CYCLE = 6  # One cycle contains all three-arm permutations and three two-arm reversals.
 EXPECTED_ENTRIES = 30  # Frozen 0.2.0 corpus. Affine has four equally weighted subcases.
 

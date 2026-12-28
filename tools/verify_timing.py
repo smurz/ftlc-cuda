@@ -31,7 +31,7 @@ def inventory(directory, sources):
     return {f.name: sha256(f.read_bytes()).hexdigest() for f in selected if f.is_file()}
 
 
-def verify(directory, build):
+def verify(directory, build, jobs=1):
     config = json.loads((directory / "config.json").read_text())
     rows = iter(json.loads(line) for line in (directory / "samples.jsonl").read_text().splitlines())
     sources = inventory(ROOT / "examples", True)
@@ -41,6 +41,8 @@ def verify(directory, build):
     arch = config["arch"]
     require(isinstance(config["batch"], bool) and count >= DEFAULT_PAIRS and count % 2 == 0,
             "need balanced trials")
+    require(jobs > 0 and config.get("jobs", 1) == jobs and (config["batch"] or jobs == 1),
+            "mismatched concurrency")
     require(len(names) == MODULES and config["sources"] == sources, "changed corpus")
     require(config["ftlc"] == FTLC_SHA256 and config["package"] == inventory(ROOT / "ftlc_cuda", False),
             "changed compiler")
@@ -60,15 +62,20 @@ def verify(directory, build):
                 f"FTLC image mismatch for {name}")
 
     if config["batch"]:
-        result = batches(names, tools, count, arch, read, check_ftlc)
-        goal = BATCH_GOAL
+        result = batches(names, tools, count, arch, read, check_ftlc, jobs)
+        # Parallel builds have a distinct baseline. Only the serial run scores the 7x gate.
+        goal = BATCH_GOAL if jobs == 1 else None
     else:
         result = individual(names, tools, count, arch, read, check_ftlc)
         goal = FILE_GOAL
     require(next(rows, None) is None, "extra sample")
     require(result == json.loads((directory / "summary.json").read_text()), "summary mismatch")
     print(json.dumps(result, indent=2))
-    require(result["paired_total"] >= goal, "compilation target missed")
+    if goal is None:
+        print(f"Separate {jobs}-job comparison, excluded from the serial gates")
+        require(result["paired_total"] > 1, "parallel build did not improve on NVCC")
+    else:
+        require(result["paired_total"] >= goal, "compilation target missed")
 
 
 def individual(names, tools, count, arch, read, check_ftlc):
@@ -95,7 +102,7 @@ def individual(names, tools, count, arch, read, check_ftlc):
     return file_summary(samples)
 
 
-def batches(names, tools, count, arch, read, check_ftlc):
+def batches(names, tools, count, arch, read, check_ftlc, jobs):
     expected = {tool: {} for tool in TOOLS}
     for name in names:
         for tool in TOOLS:
@@ -117,6 +124,11 @@ def batches(names, tools, count, arch, read, check_ftlc):
             row = read(tool)
             options = ["--batch", "-o", "images"] if tool == "ftlc" else []
             command = [*tools[tool], "-arch=" + arch, *options, *names]
+            if jobs > 1:
+                if tool == "ftlc":
+                    command.extend(["--jobs", str(jobs)])
+                else:
+                    command = [[*tools[tool], "-arch=" + arch, name] for name in names]
             require(row["pair"] == i and row["command"] == command, "altered batch or order")
             require(row["images"] == expected[tool], "missing or altered image")
             if i >= 0:
@@ -130,5 +142,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--build", required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=1, help="expected concurrency for a parallel comparison")
     args = parser.parse_args()
-    verify(args.directory, args.build)
+    verify(args.directory, args.build, args.jobs)

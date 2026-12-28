@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ftlc-cuda"
-version = "0.6.0"
+version = "0.7.0.dev1"
 description = "Compile a device-only subset of CUDA C++ to PTX and CUBIN using FTLC"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.1"
@@ -13,8 +13,8 @@ requires-python = ">=3.10"
 
 [project.urls]
 Repository = "https://github.com/smurz/ftlc-cuda"
-Documentation = "https://github.com/smurz/ftlc-cuda/blob/v0.6.0/README.md"
-Changelog = "https://github.com/smurz/ftlc-cuda/blob/v0.6.0/CHANGELOG.md"
+Documentation = "https://github.com/smurz/ftlc-cuda/blob/main/README.md"
+Changelog = "https://github.com/smurz/ftlc-cuda/blob/main/CHANGELOG.md"
 Issues = "https://github.com/smurz/ftlc-cuda/issues"
 
 [project.optional-dependencies]

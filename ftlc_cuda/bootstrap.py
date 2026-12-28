@@ -7,36 +7,52 @@ NONCE_BYTES = 16  # Make independent staging directories unique across processes
 COPY_SIZE = 8 << 20  # Bound each sendfile call and handle short transfers.
 
 
-def copy_tool(source, target):
-    # Start copying before importing hashing and CLI dependencies.
-    if sys.platform == "linux":
-        with open(source, "rb") as src, open(target, "wb") as dst:
-            try:
-                while os.sendfile(dst.fileno(), src.fileno(), None, COPY_SIZE):
-                    pass
-                return
-            except OSError:
-                # Filesystems without sendfile may have transferred a prefix.
-                src.seek(0)
-                dst.seek(0)
-                dst.truncate()
-                import shutil
-                shutil.copyfileobj(src, dst, COPY_SIZE)
-    else:
-        import shutil
-        shutil.copyfile(source, target)
-
-
 def stage(source, target):
-    copy_tool(source, target)
+    """Overlap hashing the first pages of the private image with copying the rest."""
+    if sys.platform == "linux":
+        try:
+            with open(source, "rb") as src, open(target, "w+b") as dst:
+                return copy_and_hash(src.fileno(), dst.fileno())
+        except OSError:
+            # Discard any partial sendfile output and verify the replacement in full.
+            pass
+    import shutil
     from hashlib import sha256
-    import mmap
 
+    shutil.copyfile(source, target)
     with open(target, "rb") as stream:
-        if not os.fstat(stream.fileno()).st_size:
-            return None
-        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            return sha256(data).hexdigest()
+        return sha256(stream.read()).hexdigest()
+
+
+def copy_and_hash(src, dst):
+    split = os.sendfile(dst, src, None, COPY_SIZE)
+    if not split:
+        return None
+    errors = []
+
+    def finish():
+        try:
+            while os.sendfile(dst, src, None, COPY_SIZE):
+                pass
+        except Exception as error:
+            errors.append(error)
+
+    writer = Thread(target=finish)
+    writer.start()
+    try:
+        import mmap
+        from hashlib import sha256
+
+        with mmap.mmap(dst, split, access=mmap.ACCESS_READ) as head:
+            digest = sha256(head)
+    finally:
+        writer.join()
+    if errors:
+        raise errors[0]
+    with mmap.mmap(dst, 0, access=mmap.ACCESS_READ) as data:
+        with memoryview(data)[split:] as tail:
+            digest.update(tail)
+    return digest.hexdigest()
 
 
 class Staging(Thread):

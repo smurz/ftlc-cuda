@@ -36,8 +36,8 @@ jobs:
             ftlc-cuda "$source" --ptx -o "$(basename "$source").ptx"
             ftlc-cuda "$source" --ptx --cooperative -o "$(basename "$source").cooperative.ptx"
           done
-          test "$(grep -h 'ftlc_scalar:' ./*.cooperative.ptx | wc -l)" -eq 15
-          ftlc-cuda --batch --cooperative --ptx -o batch ../examples/*.cu ../examples/extra/*.cu
+          test "$(grep -h 'ftlc_scalar:' ./*.cooperative.ptx | wc -l)" -eq 25
+          ftlc-cuda --batch --jobs 4 --cooperative --ptx -o batch ../examples/*.cu ../examples/extra/*.cu
           for source in ../examples/*.cu ../examples/extra/*.cu; do
             cmp "batch/$(basename "$source" .cu).ptx" "$(basename "$source").cooperative.ptx"
           done
@@ -47,3 +47,7 @@ jobs:
             --fuse bounded_loss=mix,clamp_unit,relu,squared_error
           test "$(grep -c '^.visible .entry ' fused.ptx)" -eq 8
           grep -q '^.visible .entry bounded_loss(' fused.ptx
+          cat ../examples/elementwise.cu ../examples/grid_stride.cu > chain.cu
+          ftlc-cuda --cooperative --ptx chain.cu -o partial.ptx \
+            --fuse partial_loss=mix,relu,squared_error,partial_sums
+          grep -q '^.visible .entry partial_loss(' partial.ptx

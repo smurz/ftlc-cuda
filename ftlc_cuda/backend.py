@@ -2,6 +2,7 @@
 
 from . import ARCHITECTURES
 from .cooperative import schedule
+from .row_rules import STATISTICS
 from .extensions import WORD_BYTES
 from .ir import KernelBody, function, parse_blocks
 from .loops import DEFAULT_UNROLL, UNROLL_WIDTHS, emit_block
@@ -19,7 +20,7 @@ ROW_SCHEDULES = frozenset(("sparse_dot", "normalize_exp", "row_norm", "row_max",
 
 
 def automatic_unroll(arch, schedule_name):
-    if arch == "sm_89" and schedule_name in ROW_SCHEDULES:
+    if arch == "sm_89" and (schedule_name in ROW_SCHEDULES or schedule_name in STATISTICS):
         return ROW_UNROLL
     return DEFAULT_UNROLL
 

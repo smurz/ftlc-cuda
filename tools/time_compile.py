@@ -1,4 +1,4 @@
-"""Time sequential .cu to CUBIN CLI pairs on a warm local filesystem. No GPU required."""
+"""Time serial or matched-concurrency .cu to CUBIN CLI pairs on a warm local filesystem. No GPU required."""
 
 import argparse
 from hashlib import sha256
@@ -56,6 +56,7 @@ def prepare(args, work):
                     sources={f.name: digest(f) for f in sources}, ftlc=digest(work / "ftlc"),
                     package={f.name: digest(f) for f in (work / "ftlc_cuda").iterdir() if f.is_file()})
     metadata["batch"] = args.batch
+    metadata["jobs"] = args.jobs
     (args.out / "config.json").write_text(json.dumps(metadata, indent=2))
     return sources, env, tools
 
@@ -82,8 +83,20 @@ def benchmark(args, work, log):
     return runs
 
 
+def run_batch(command, folder, env, jobs):
+    def run(cmd):
+        return subprocess.run(cmd, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    if jobs == 1:
+        return [run(command)]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(run, command))
+
+
 def batch_benchmark(args, work, log):
-    """One process per compiler per pass. Warm up against per-file images."""
+    """Use the same file concurrency limit on both sides. Compare with serial images."""
     sources, env, tools = prepare(args, work)
     arch = "-arch=" + args.arch
     expected = {}
@@ -114,15 +127,22 @@ def batch_benchmark(args, work, log):
                 env_tool = env
                 options, output = [], folder
             command = [*tools[key], arch, *options, *names]
+            processes = 1
+            if args.jobs > 1:
+                if key == "ftlc":
+                    command.extend(["--jobs", str(args.jobs)])
+                else:
+                    processes = args.jobs
+                    command = [[*tools[key], arch, name] for name in names]
             start = perf_counter()
-            proc = subprocess.run(command, cwd=folder, env=env_tool, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT)
+            procs = run_batch(command, folder, env_tool, processes)
             ms = (perf_counter() - start) * MS_PER_SECOND
             images = {f.name: digest(f) for f in output.glob("*.cubin")}
             print(json.dumps(dict(pair=i, tool=key, command=command, ms=ms, images=images,
-                                  log=proc.stdout.decode(errors="replace"))), file=log, flush=True)
+                                  log="\n".join(p.stdout.decode(errors="replace") for p in procs))),
+                  file=log, flush=True)
             reference = {f.stem + ".cubin": expected[key, f.name] for f in sources}
-            if proc.returncode or images != reference or not isfinite(ms) or ms <= 0:
+            if any(p.returncode for p in procs) or images != reference or not isfinite(ms) or ms <= 0:
                 raise ValueError(f"failed or changed {key} batch {i}, see samples.jsonl")
             elapsed[key] = ms
         print("warm-up" if i < 0 else f"pair {i}", elapsed, flush=True)
@@ -139,9 +159,12 @@ def main():
     parser.add_argument("--arch", default="sm_89")
     parser.add_argument("--pairs", type=int, default=DEFAULT_PAIRS)
     parser.add_argument("--cooperative", action="store_true", help="measure cooperative FTLC lowering")
-    parser.add_argument("--batch", action="store_true", help="one serial multi-source command per compiler")
+    parser.add_argument("--batch", action="store_true", help="time one complete build")
+    parser.add_argument("--jobs", type=int, default=1, help="limit concurrent sources in both batch builds")
     parser.add_argument("--no-fmad", action="store_true")
     args = parser.parse_args()
+    if args.jobs < 1 or (not args.batch and args.jobs != 1):
+        parser.error("parallel timing requires --batch and a positive job count")
     args.out.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as temp, (args.out / "samples.jsonl").open("x") as file:
         if args.batch:

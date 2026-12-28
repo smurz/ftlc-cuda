@@ -6,7 +6,8 @@ from .matvec import matvec
 from .patterns import HISTOGRAM, INCLUSIVE_SCAN, NORMALIZE_EXP, SPARSE_DOT, TRANSPOSE
 from .reduction_rules import (MATVEC, REVERSE, ROW_DISTANCE, ROW_DOT, ROW_L1, ROW_MAX,
                               ROW_MAX_ABS, ROW_NORM, STRIDED_SUM)
-from .reductions import (reverse_tile, row_distance2, row_dot, row_l1, row_max,
+from .row_rules import STATISTICS
+from .reductions import (dense_row, reverse_tile, row_distance2, row_dot, row_l1, row_max,
                          row_max_abs, row_norm, strided_sum)
 from .matrix import MATMUL, matmul
 from .warp import inclusive_scan, normalize_exp, sparse_dot
@@ -157,6 +158,10 @@ def schedule(body, code):
         args = pattern.bind(body)
         if args:
             return version(pattern, args, emit, code), emit.__name__
+    for name, pattern in STATISTICS.items():
+        args = pattern.bind(body)
+        if args:
+            return version(pattern, args, lambda: dense_row(name), code), name
     return code, None
 
 

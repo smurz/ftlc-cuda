@@ -78,6 +78,52 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(copied, sha256(self.compiler.read_bytes()).hexdigest())
         self.assertEqual(self.output.read_bytes(), self.compiler.read_bytes())
 
+    def test_hash_covers_staged_tail(self):
+        from ftlc_cuda.bootstrap import COPY_SIZE
+        data = b"a" * (2 * COPY_SIZE) + b"end"
+        self.compiler.write_bytes(data)
+        self.assertEqual(cli.stage(self.compiler, self.output), sha256(data).hexdigest())
+        self.assertEqual(self.output.read_bytes(), data)
+        self.compiler.unlink()
+        with self.assertRaises(FileNotFoundError):
+            cli.stage(self.compiler, self.output)
+
+    def test_job_count(self):
+        for jobs in ("0", "-1"):
+            self.reject("--jobs", "--jobs", jobs, "x.cu")
+        with redirect_stderr(StringIO()) as error:
+            self.assertNotEqual(cli.main(["x.cu", "-o", str(self.output), "-j", "2"]), 0)
+        self.assertIn("--jobs", error.getvalue())
+
+    def test_parallel_failure_joins_workers(self):
+        from threading import Barrier
+
+        # Neither task can finish until both have entered the compiler.
+        rendezvous = Barrier(2, timeout=5)
+        with patch.object(cli, "FTLC_SHA256", sha256(self.compiler.read_bytes()).hexdigest()):
+            def compile_one(args, compiler):
+                rendezvous.wait()
+                if args.source.stem == "a":
+                    raise ValueError("invalid kernel")
+                args.output.write_bytes(compiler.read_bytes())
+
+            with patch.object(cli, "compile_file", side_effect=compile_one):
+                self.reject("a.cu: invalid kernel", "-j", "2", "a.cu", "b.cu")
+        self.assertEqual(list(self.root.iterdir()), [self.compiler])
+
+    @unittest.skipUnless(os.environ.get("FTLC"), "requires the pinned frontend")
+    def test_parallel_batch_matches_serial(self):
+        sources = [str(p) for p in sorted(EXAMPLES.rglob("*.cu"))]
+        opts = ["--cooperative", "--ptx", "--batch", *sources]
+        serial = self.root / "serial"
+        self.assertEqual(cli.main([*opts, "-o", str(serial)]), 0)
+        with patch.object(cli, "verified_compiler", wraps=cli.verified_compiler) as verify:
+            self.assertEqual(cli.main([*opts, "-j", "4", "-o", str(self.output)]), 0)
+            self.assertEqual(verify.call_count, 1)
+        for name in sources:
+            file = Path(name).stem + ".ptx"
+            self.assertEqual((serial / file).read_bytes(), (self.output / file).read_bytes())
+
     def test_bad_environment_tool(self):
         env = dict(os.environ, FTLC=str(self.compiler))
         for data in (b"invalid", b""):

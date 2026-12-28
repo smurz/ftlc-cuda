@@ -9,6 +9,17 @@ Your host program loads and launches the kernels.
 [What's new](CHANGELOG.md) · [CLI guide](docs/cli.md) ·
 [Benchmarks](docs/benchmarks.md) · [License](LICENSE)
 
+**0.7 development branch** — run up to four source builds with
+`python3 -m ftlc_cuda --batch -j 4 --cooperative examples/*.cu -o artifacts/images`
+from the checkout after setting `FTLC` as shown below. The branch adds
+[ten row statistics](examples/extra/statistics.cu) and
+[map-to-reduction fusion](docs/fusion.md#fuse-a-grid-stride-sum).
+The [0.7 evaluation](docs/optimization-07.md) measured **3.14×** for
+separate compiler invocations, **7.86×** for serial batches and **5.26×**
+with four jobs per compiler. The original 99 GPU cases averaged **1.27×**
+on one RTX 4080 Laptop GPU. They missed the 1.35× geometric mean and
+1.05× median targets. The released wheel and the tables below cover 0.6.0.
+
 **New in 0.6.0** — fuse consecutive FP32 kernels into one launch,
 keep a compiler worker alive across edits, and use five new matrix
 and row operations. The compiler now recognizes 15 guarded schedules.
@@ -62,7 +73,7 @@ kernels remain callable with their existing argument order. Use
 disjoint inputs and output, with no other consumers of the intermediate
 arrays. See the [fusion contract and examples](docs/fusion.md).
 
-## Performance vs NVCC
+## 0.6.0 performance vs NVCC
 
 ### Compilation
 

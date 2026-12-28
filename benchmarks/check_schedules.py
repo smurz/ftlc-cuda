@@ -10,7 +10,7 @@ import numpy as np
 
 from .buffers import Buffers
 from .cases import Case, ceildiv
-from .distances import row_cases
+from .distances import row_cases, statistics_cases
 from .driver import Driver
 from .run import image
 
@@ -156,6 +156,18 @@ def extra_fixtures():
         yield from row_cases(rng, count, PARTIAL_WIDTH, ((THREADS, ceildiv(count, THREADS)),))
 
 
+def statistics_fixtures():
+    rng = np.random.default_rng(SEED)
+    # Span grouped, tree and fallback paths. Include an unlaunched suffix.
+    widths = (1, 7, 8, 9, *TREE_WIDTHS, 63, 64, 65, 129)
+    rows = 137
+    for width in widths:
+        yield from statistics_cases(rng, rows, width, ((128, 2), (63, 3), (64, 2)))
+    for count in (17, 4095, 4096, 4097):
+        for width in (PARTIAL_WIDTH, 64):
+            yield from statistics_cases(rng, count, width, ((THREADS, ceildiv(count, THREADS)),))
+
+
 def check(driver, case, build):
     with ExitStack() as stack:
         buffers = Buffers(driver, stack, case)
@@ -177,7 +189,7 @@ def main():
     args = parser.parse_args()
     tested = 0
     with Driver() as driver:
-        for case in chain(fixtures(), extra_fixtures()):
+        for case in chain(fixtures(), extra_fixtures(), statistics_fixtures()):
             print(json.dumps(dict(kernel=case.entry, grid=case.grid, block=case.block,
                                   scalars=[arg for arg in case.args if isinstance(arg, int)])), flush=True)
             check(driver, case, args.build)

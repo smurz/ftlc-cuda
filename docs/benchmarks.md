@@ -1,7 +1,8 @@
 # Comparing FTLC and NVCC
 
-Use the [v0.6.0 source tree](https://github.com/smurz/ftlc-cuda/tree/v0.6.0)
-for the published protocols. Run from its root with the virtual environment active.
+Run from the 0.7 development checkout with the virtual environment active.
+Use the [0.6.0 protocol](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/benchmarks.md)
+to reproduce the previous release.
 
 ```bash
 python3 -m pip install '.[bench]'
@@ -74,7 +75,7 @@ process exit. The harness verifies every output against the corresponding
 per-file hash after stopping the clock.
 
 The score is the median of the six paired wall-time ratios (NVCC / FTLC).
-The 0.6 performance thresholds are 7× for a batch and 3× for separate
+The serial performance thresholds are 7× for a batch and 3× for separate
 invocations. For the latter, omit `--batch`
 and use a fresh directory in both timing commands. A missed target causes
 `verify_timing.py` to exit nonzero after reporting the score. The verifier
@@ -84,6 +85,19 @@ stock device flags with resource reporting. Its files are verified separately.
 A batch score describes a complete build of the corpus. Use the single-file
 protocol above to estimate the cost of compiling just one modified file.
 
+### Parallel batches
+
+```bash
+python3 -B tools/time_compile.py --batch --jobs 4 --cooperative --arch sm_89 --pairs 6 --out artifacts/parallel07
+python3 -B tools/verify_timing.py artifacts/parallel07 --jobs 4 --build artifacts/cubins06
+```
+
+FTLC runs one CLI with a bounded worker pool. The NVCC arm uses the same
+concurrency limit with one process per source. Both clocks include worker
+startup and shutdown. The reader checks the declared limit, invocation
+order and all output hashes. The parallel score is independent of both
+serial thresholds. A result at or below parity fails this comparison.
+
 ### Cooperative mode
 
 Add `--cooperative` to both `tools/check_toolchain.py` and
@@ -92,12 +106,20 @@ Keep the same NVCC flags. Start a new output directory for this build.
 The generated entry includes the ordinary scalar lowering and guards for
 unsupported dimensions. Inspect the entry count in each FTLC build log.
 See [the 0.6 evaluation](optimization-06.md) for flags, restrictions
-and the two-run protocol. The performance check requires both a 1.30×
+and the two-run protocol. The 0.7 performance check requires both a 1.35×
 geometric mean and a 1.05× median in each run. A missed performance
 target produces a nonzero exit even when every output is correct. `--suite distances`
-selects four additional row reductions. Its results are always separate
-and the confirmation tool rejects it. Use the v0.5.0 checkout to
+selects four additional row reductions. `--suite statistics` selects ten more.
+Both suites have separate scores. The confirmation tool rejects them as inputs
+to the original comparison. Use the v0.5.0 checkout to
 reproduce the [previous release](optimization-05.md).
+
+### Map and reduce
+
+Build with the same suite name as the runner. The separate arms launch
+all producer kernels across the entire input. Both reduction variants
+use 64 blocks of 256 threads. Read the
+[0.7 protocol](optimization-07.md) for the commands and interpretation.
 
 ## Verify before timing
 

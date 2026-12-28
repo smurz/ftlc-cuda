@@ -6,9 +6,9 @@ from math import isfinite
 from pathlib import Path
 from statistics import geometric_mean, median
 
-from . import ARMS, CYCLE, PIPELINES
+from . import ARMS, CYCLE, SUITES
 from .build import verify
-from .measure import fixture
+from .measure import fixture, geometry
 from ..cases import SIZES
 from ..report import ratio, require
 from ..run import DEFAULT_BATCH, orders
@@ -27,15 +27,18 @@ def validate(records, config):
                 f"invalid or missing {event}")
         return row
 
-    head = read("start", suite="fusion", arch=config["arch"], build=config, batch=DEFAULT_BATCH)
+    suite = config.get("suite", "fusion")
+    head = read("start", suite=suite, arch=config["arch"], build=config, batch=DEFAULT_BATCH)
     count = head["pairs"]
     require(count == 0 if head["check_only"] else count > 0 and count % CYCLE == 0, "invalid count")
     results = {}
     for size in SIZES:
-        for name in PIPELINES:
+        for name in SUITES[suite]:
             key = f"{size}/{name}"
             case, _, plans = fixture(size, head["seed"], name)
-            read("case", key=key, grid=list(case.grid), block=list(case.block), plans=json.loads(json.dumps(plans)))
+            layout = {"partial_grid": list(geometry(case, name).grid)} if suite == "map-reduce" else {}
+            read("case", key=key, grid=list(case.grid), block=list(case.block),
+                 plans=json.loads(json.dumps(plans)), **layout)
             for arm in ARMS:
                 read("checked", arm=arm)
             samples = []

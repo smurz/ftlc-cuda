@@ -3,7 +3,7 @@
 from .warp import reduce_warp, row_grid
 
 MV_GROUP = 8  # Each subgroup keeps eight output rows in flight.
-MV_FRAGMENTS = 4  # Four terms per lane cover a warp-sized column tile.
+MV_FRAGMENTS = 3  # A 24-column tile reduced register use in the Ada trial.
 
 
 def matvec():

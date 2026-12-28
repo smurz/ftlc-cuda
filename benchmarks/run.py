@@ -16,6 +16,7 @@ from .buffers import Buffers
 from .cases import SIZES
 from .distances import SUITES
 from .driver import Driver
+from .fusion import SUITES as PIPELINE_SUITES
 
 DEFAULT_PAIRS = 12  # Two full cycles of the six three-arm orders.
 DEFAULT_BATCH = 64  # Amortize graph dispatch without saturating the update fixtures.
@@ -102,7 +103,7 @@ def parse():
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sizes", choices=SIZES, nargs="+", default=list(SIZES))
-    parser.add_argument("--suite", choices=(*SUITES, "fusion"), default="original")
+    parser.add_argument("--suite", choices=(*SUITES, *PIPELINE_SUITES), default="original")
     parser.add_argument("--cases", nargs="+")
     parser.add_argument("--reference", choices=("nvcc", "stock"), default="nvcc")
     parser.add_argument("--nvcc-guard", action="store_true", help="use versioned stock PTX for affine")
@@ -111,7 +112,7 @@ def parse():
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
-    if args.suite == "fusion":
+    if args.suite in PIPELINE_SUITES:
         from .fusion import CYCLE
         if (args.pairs <= 0 or args.pairs % CYCLE or args.batch != DEFAULT_BATCH
                 or args.sizes != list(SIZES) or args.cases or args.nvcc_guard or args.reference != "stock"):
@@ -125,7 +126,7 @@ def parse():
 
 def main():
     args = parse()
-    if args.suite == "fusion":
+    if args.suite in PIPELINE_SUITES:
         from .fusion.measure import measure
         return measure(args, orders)
     cases = SUITES[args.suite]

@@ -1,6 +1,7 @@
 """Time complete FP32 map pipelines with and without fusion on identical allocations."""
 
 from contextlib import ExitStack
+from dataclasses import replace
 import ctypes as ct
 import json
 from math import isfinite
@@ -8,10 +9,10 @@ import time
 
 import numpy as np
 
-from . import ARMS, PIPELINES
+from . import ARMS, PIPELINES, REDUCTIONS, SUITES
 from .build import verify
 from ..buffers import Buffers
-from ..cases import Case, SIZES, THREADS, ceildiv
+from ..cases import Case, SIZES, STRIDE_BLOCKS, THREADS, ceildiv
 from ..driver import Driver, PTR
 
 ALPHA = 0.25  # Dyadic inputs keep contraction differences exact in this fixture.
@@ -25,11 +26,13 @@ def fixture(size, seed, name):
     n = SIZES[size]
     rng = np.random.default_rng(seed)
     x, y, target = rng.integers(-RADIUS, RADIUS + 1, size=(3, n), dtype=np.int32).astype(np.float32) / SCALE
-    stages = PIPELINES[name]
+    reduction = name in REDUCTIONS
+    stages = REDUCTIONS[name] if reduction else PIPELINES[name]
+    slots = STRIDE_BLOCKS * THREADS if reduction else n
     inputs = dict(x=x, y=y, alpha=ALPHA)
     if "squared_error" in stages:
         inputs["target"] = target
-    values = dict(inputs, dst=np.full(n, FILL, np.float32), n=n)
+    values = dict(inputs, dst=np.full(slots, FILL, np.float32), n=n)
     fused_args = list(values)
     expected = {}
     calls = []
@@ -44,6 +47,11 @@ def fixture(size, seed, name):
         elif stage == "squared_error":
             args = (previous, "target", out, "n")
             result = np.square(expected[previous] - target)
+        elif stage == "partial_sums":
+            args = (previous, out, "n")
+            padding = (-n) % slots
+            terms = np.pad(expected[previous], (0, padding)).reshape(-1, slots)
+            result = terms.sum(axis=0, dtype=np.float64).astype(np.float32)
         else:
             args = (previous, out, "n")
             if stage == "relu":
@@ -66,10 +74,18 @@ def fixture(size, seed, name):
     return case, scratch, plans
 
 
+def geometry(case, entry):
+    # Producers must cover all elements. Both terminal reductions own identical slots.
+    if entry in REDUCTIONS or entry == "partial_sums":
+        return replace(case, grid=(STRIDE_BLOCKS, 1, 1))
+    return case
+
+
 def run_case(driver, stack, images, args, log, size, name, orders):
     case, scratch, plans = fixture(size, args.seed, name)
     key = f"{size}/{name}"
-    log("case", key=key, grid=case.grid, block=case.block, plans=plans)
+    layout = {"partial_grid": geometry(case, name).grid} if name in REDUCTIONS else {}
+    log("case", key=key, grid=case.grid, block=case.block, plans=plans, **layout)
     buffers = Buffers(driver, stack, case)
     graphs = {}
 
@@ -88,7 +104,7 @@ def run_case(driver, stack, images, args, log, size, name, orders):
         for entry, slots in plans[arm]:
             kernel = driver.function(stack, binary, entry)
             params = (PTR * len(slots))(*(ct.addressof(buffers.values[i]) for i in slots))
-            launches.append((kernel, case, params))
+            launches.append((kernel, geometry(case, entry), params))
         reset()
         for launch in launches:
             driver.launch(*launch)
@@ -117,6 +133,9 @@ def run_case(driver, stack, images, args, log, size, name, orders):
 
 def measure(args, orders):
     build = verify(args.build)
+    if args.suite != build.get("suite", "fusion"):
+        raise ValueError("different pipeline suite")
+    pipelines = SUITES[args.suite]
     images = {arm: (args.build / (arm + ".cubin")).read_bytes() for arm in build["binaries"]}
     with args.output.open("x", encoding="utf-8") as file:
         def log(event, **fields):
@@ -126,14 +145,14 @@ def measure(args, orders):
             with Driver() as driver:
                 if driver.arch != build["arch"]:
                     raise ValueError("architecture mismatch")
-                log("start", suite="fusion", seed=args.seed, arch=driver.arch, device=driver.name,
+                log("start", suite=args.suite, seed=args.seed, arch=driver.arch, device=driver.name,
                     driver=driver.version, build=build, batch=args.batch, check_only=args.check_only,
                     pairs=0 if args.check_only else args.pairs, time=time.time())
                 for size in SIZES:
-                    for name in PIPELINES:
+                    for name in pipelines:
                         with ExitStack() as stack:
                             run_case(driver, stack, images, args, log, size, name, orders)
-            log("complete", count=len(SIZES) * len(PIPELINES), time=time.time())
+            log("complete", count=len(SIZES) * len(pipelines), time=time.time())
         except BaseException as exc:
             log("FAIL", reason=repr(exc))
             raise

@@ -170,7 +170,8 @@ def compile_batch(args):
         result = Path(stage) / "outputs"
         result.mkdir()
         compiler = verified_compiler(args.ftlc, Path(temp), args.prepared)
-        for source, name in zip(args.sources, outputs, strict=True):
+
+        def compile_one(source, name):
             if args.verbose:
                 print("compiling", source, file=sys.stderr)
             opts = argparse.Namespace(**vars(args))
@@ -179,6 +180,20 @@ def compile_batch(args):
                 compile_file(opts, compiler)
             except (ValueError, OSError, subprocess.CalledProcessError) as exc:
                 raise ValueError(f"{source}: {exc}") from exc
+
+        if args.jobs == 1:
+            for source, name in zip(args.sources, outputs, strict=True):
+                compile_one(source, name)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            # Wait for running tools before removing the verified copy or staging area.
+            pool = ThreadPoolExecutor(max_workers=min(args.jobs, len(outputs)))
+            try:
+                for _ in pool.map(compile_one, args.sources, outputs):
+                    pass
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
         if os.path.lexists(args.output):
             raise ValueError("batch output directory already exists")
         result.rename(args.output)
@@ -214,6 +229,7 @@ def main(argv=None, prepared=None):
     parser.add_argument("sources", type=Path, nargs="*", metavar="source")
     parser.add_argument("--worker", action="store_true", help="accept one JSON path pair per line on stdin")
     parser.add_argument("--batch", action="store_true", help="compile sources into a new output directory")
+    parser.add_argument("-j", "--jobs", type=int, help="maximum simultaneous batch compilations (default 1)")
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("-arch", "--arch", choices=ARCHITECTURES, default="sm_89")
     parser.add_argument("-O3", action="store_true", help="FTLC optimization level (default and only level)")
@@ -238,6 +254,10 @@ def main(argv=None, prepared=None):
     try:
         args = parser.parse_intermixed_args(argv)
         args.prepared = prepared
+        if args.jobs is not None and (not args.batch or args.jobs < 1):
+            raise ValueError("--jobs requires --batch and a positive integer")
+        if args.jobs is None:
+            args.jobs = 1
         if args.fuse and (args.optimize_ptx or args.fallback_nvcc or args.auto_specialize
                           or args.specialize_zero or args.batch):
             raise ValueError("--fuse requires single-source CUDA without guards or NVCC fallback")

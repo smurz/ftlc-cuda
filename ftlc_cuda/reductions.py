@@ -2,6 +2,7 @@
 
 from .intrinsics import f32
 from .reduction_rules import REVERSE_SIZE
+from .row_rules import STATISTICS
 from .warp import DENSE_GROUP, DENSE_LIMIT, WARP, advance, reduce_warp, row_grid
 
 # Pipeline independent reads without exceeding the register budget.
@@ -99,10 +100,29 @@ def row_max():
     yield from dense_row("max")
 
 
+def paired_inputs(operation):
+    if operation in STATISTICS:
+        return "vec" in STATISTICS[operation].parameters
+    return operation in ("dot", "distance")
+
+
 def transform(operation, value, peer):
-    if operation == "distance":
+    if operation in ("row_l1_distance", "row_linf_distance", "row_abs_dot"):
+        opcode = "mul" if operation == "row_abs_dot" else "sub"
+        yield f"{opcode}.rn.f32 {value}, {value}, {peer};"
+        yield f"abs.f32 {value}, {value};"
+    elif operation in ("row_sum_min", "row_sum_max"):
+        opcode = "min" if operation == "row_sum_min" else "max"
+        yield f"{opcode}.f32 {value}, {value}, {peer};"
+    elif operation in ("row_relu_sum", "row_relu_norm2"):
+        yield f"max.f32 {value}, {value}, 0f00000000;"
+    elif operation in ("row_moment3", "row_moment4", "row_weighted_norm2"):
+        yield f"mul.rn.f32 %f_square, {value}, {value};"
+        factor = {"row_moment3": value, "row_moment4": "%f_square", "row_weighted_norm2": peer}
+        yield f"mul.rn.f32 {value}, %f_square, {factor[operation]};"
+    elif operation == "distance":
         yield f"sub.rn.f32 {value}, {value}, {peer};"
-    if operation in ("norm", "distance"):
+    if operation in ("norm", "distance", "row_relu_norm2"):
         yield f"mul.rn.f32 {value}, {value}, {value};"
     elif operation == "dot":
         yield f"mul.rn.f32 {value}, {value}, {peer};"
@@ -122,7 +142,7 @@ def prefetched_row(operation, neutral, op):
         @%p_exit ret;
         mul.lo.u32 %u_base, %u_row, %u_width;
     """
-    paired = operation in ("dot", "distance")
+    paired = paired_inputs(operation)
     for i in range(PREFETCH_WIDTH):
         guard = ""
         if i >= WARP:
@@ -169,7 +189,7 @@ def row_distance2():
 
 def dense_row(operation):
     neutral = f32("-inf") if operation == "max" else f32("0")
-    op = "max.f32" if operation in ("max", "abs_max") else "add.rn.f32"
+    op = "max.f32" if operation in ("max", "abs_max", "row_linf_distance") else "add.rn.f32"
     yield f"""
         shr.u32 %u_groups, %u_threads, {DENSE_GROUP.bit_length()-1};
         setp.gt.u32 %p_multi, %u_rows, %u_groups;
@@ -182,7 +202,7 @@ def dense_row(operation):
 
 
 def grouped(operation, neutral, op):
-    paired = operation in ("dot", "distance")
+    paired = paired_inputs(operation)
     yield f"""
         setp.gt.u32 %p_bad, %u_width, {DENSE_LIMIT};
         @%p_bad bra.uni ftlc_scalar;
