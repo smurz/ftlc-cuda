@@ -1,6 +1,6 @@
 # FTLC CUDA command line
 
-Use the [0.8.0 binary](../README.md#install-the-binary) or
+Use the [0.9.0 binary](../README.md#install-the-binary) or
 [build from source](../README.md#build-from-source-and-test). Follow the
 [frontend setup](../README.md#build-a-kernel) and run the examples from
 the extracted directory or repository root. Put `bin` or `build` on
@@ -34,10 +34,11 @@ the tools on `PATH`. For the optional fallback, NVCC must recognize
 the input's headers, flags and target. Compiler verification and
 assembly errors stop the build. Keep inputs and tools trusted.
 
-## Select an assembler in 0.9 development builds
+## Select an assembler
 
-The default `make` executable uses external `ptxas`. The optional
-[`make api` build](optimization-09.md) produces `build/ftlc-cuda-api`
+The prebuilt executable and the default `make` build use external `ptxas`.
+The [`make api` target](../README.md#build-the-api-driver) works in both
+release archives. It produces `build/ftlc-cuda-api`
 and selects the linked NVIDIA library by default. Both builds support
 `--assembler ptxas`. This option uses `PTXAS` or the executable on `PATH`.
 An explicit `--ptxas FILE` also selects external assembly. It conflicts

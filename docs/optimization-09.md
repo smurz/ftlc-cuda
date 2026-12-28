@@ -1,4 +1,4 @@
-# FTLC CUDA 0.9 development measurements
+# FTLC CUDA 0.9.0 measurements
 
 The optional Linux driver builds CUBINs with NVIDIA's
 [PTX Compiler API](https://docs.nvidia.com/cuda/archive/13.4.2/ptx-compiler-api/index.html).
@@ -7,7 +7,16 @@ On our original 17-file serial batch this version took 438.43 ms versus
 median paired speedup was **1.347×**. That includes the new frontend
 batching, driver build and assembler changes together.
 
+Timings come from [revision e06039f](https://github.com/smurz/ftlc-cuda/commit/e06039ff0901207cf9a0e0fec75b1d90568b22c9).
+The release changes the driver version string, packaging, CI and
+documentation. The PTX lowering and assembly paths are unchanged.
+
 ## Build and use
+
+The [Linux archive](../README.md#install-the-binary) ships the standard
+`ftlc-cuda` executable. Both release archives contain the sources needed
+to build the API driver with your own SDK. Use the full source archive or
+a Git checkout for tests and benchmarks.
 
 Set up [FTLC 0.4.26](../README.md#build-a-kernel). The API build needs a
 Linux x86-64 GNU toolchain with glibc, pthreads, libstdc++, the NVIDIA
@@ -30,7 +39,7 @@ archive is elsewhere. Rebuild with `-B` after changing SDKs. The C17
 driver uses GCC for this build because the FTLC 0.4.26 linker could not
 link the external static archive in our tests. The CUDA source frontend
 is still the pinned FTLC executable. The default `make` target remains
-FTLC-built and uses external `ptxas`. See [assembler selection](cli.md#select-an-assembler-in-09-development-builds).
+FTLC-built and uses external `ptxas`. See [assembler selection](cli.md#select-an-assembler).
 
 The API driver passes PTX in memory to a fresh compiler handle, then
 publishes the returned image through an atomic rename. The normal API
@@ -137,7 +146,7 @@ to `check_toolchain.py`, `time_compile.py` and `verify_timing.py` and
 use the corresponding build directory throughout. Verification exits
 nonzero on a missed performance goal, even when every image matched.
 
-To compare against the [0.8.0 Linux release](../README.md#install-the-binary),
+To compare against the [0.8.0 Linux release](https://github.com/smurz/ftlc-cuda/releases/tag/v0.8.0),
 give its extracted executable to the direct comparison. This checks the
 release checksum, compares ELF sections, then checks every timed image
 against that arm's warm-up.
@@ -163,3 +172,18 @@ python3 -B -m benchmarks.run --gpu --build "$build" --reference stock --batch 64
   --seed 913203 --pairs 24 --output "$build/b.jsonl"
 python3 -B -m benchmarks.confirm --build "$build" "$build/a.jsonl" "$build/b.jsonl"
 ```
+
+## Rebuild the release packages
+
+From a Linux checkout of `v0.9.0` with `FTLC` set, run the packaging
+script against the committed tree. Use a new directory on a Linux filesystem.
+
+```bash
+mkdir -p artifacts
+bash tools/package-release.sh 0.9.0 artifacts/package09
+(cd artifacts/package09/dist && sha256sum -c SHA256SUMS)
+```
+
+The output contains a Linux x86-64 archive, a complete source archive
+and the checksums of both. The pinned FTLC frontend and NVIDIA tools
+are separate dependencies.

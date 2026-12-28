@@ -37,7 +37,7 @@ jobs:
       - name: Run offline tests and translate every example with the installed CLI
         run: |
           python -B -m unittest discover -v
-          test "$(ftlc-cuda --version)" = 'ftlc-cuda 0.9.0-dev (C17)'
+          test "$(ftlc-cuda --version)" = 'ftlc-cuda 0.9.0 (C17)'
           cd artifacts
           mkdir empty-path
           PATH="$PWD/empty-path" ../build/ftlc-cuda ../examples/softmax.cu --ptx -o isolated.ptx

@@ -6,23 +6,23 @@ lowers its typed IR to PTX, and assembles CUBIN with NVIDIA `ptxas` or
 the optional [PTX Compiler API](docs/optimization-09.md).
 Your host program loads and launches the kernels.
 
-[Download 0.8.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.8.0) ·
+[Download 0.9.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.9.0) ·
 [What's new](CHANGELOG.md) · [CLI guide](docs/cli.md) ·
-[Benchmarks](docs/optimization-08.md) · [License](LICENSE)
+[Benchmarks](docs/optimization-09.md) · [License](LICENSE)
 
-**0.8.0 ships a native C17 compiler for Linux x86-64 and WSL.**
-FTLC 0.4.26 builds the compiler itself. You can compile CUDA kernels
-without Python. The release includes 40 guarded schedules, parallel
-batches, [kernel fusion](docs/fusion.md), measured schedule profiles
-and an [optional cache](docs/cli.md#reuse-unchanged-work).
+**0.9.0 adds in-memory assembly and shared frontend work for batches.**
+On our 17-file benchmark the API build compiled **1.35× faster than
+0.8.0** and **11.68× faster than NVCC** in separate paired comparisons.
+[GPU execution](#090-performance) stayed close to 0.8.0.
 
-**0.9 development builds** can assemble PTX in memory. From a source checkout
-with the NVIDIA PTX Compiler headers and static library, run `make api`
-and invoke `build/ftlc-cuda-api`. The [development notes](docs/optimization-09.md)
-cover installation and measurements. The original serial batch compiled
-**1.35× faster than the 0.8.0 release** and **11.68× faster than NVCC**
-in separate paired tests on WSL. GPU execution stayed near 0.8.0 levels.
-The published 0.8.0 binaries use the external assembler.
+The native C17 compiler runs on Linux x86-64 and WSL without Python.
+It supports 40 guarded GPU schedules, [kernel fusion](docs/fusion.md),
+parallel batches and [optional caching](docs/cli.md#reuse-unchanged-work).
+
+| Choose a driver | How to get it | CUBIN assembly |
+| --- | --- | --- |
+| `ftlc-cuda` | Prebuilt in the Linux archive or run `make` | External NVIDIA `ptxas` |
+| `ftlc-cuda-api` | [Run `make api`](#build-the-api-driver) in either archive | NVIDIA PTX Compiler API in the driver process |
 
 ## Install the binary
 
@@ -31,8 +31,8 @@ list, then verify the archive before extracting it.
 
 ```bash
 set -e
-release=https://github.com/smurz/ftlc-cuda/releases/download/v0.8.0
-pkg=ftlc-cuda-0.8.0-linux-x86_64
+release=https://github.com/smurz/ftlc-cuda/releases/download/v0.9.0
+pkg=ftlc-cuda-0.9.0-linux-x86_64
 curl -fLO "$release/$pkg.tar.gz"
 curl -fLO "$release/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
@@ -42,7 +42,7 @@ export PATH="$PWD/bin:$PATH"
 ftlc-cuda --version
 ```
 
-Expect `ftlc-cuda 0.8.0 (C17)`. If an older Python installation appears,
+Expect `ftlc-cuda 0.9.0 (C17)`. If an older Python installation appears,
 check `command -v ftlc-cuda` or invoke `./bin/ftlc-cuda` directly.
 
 ## Build a kernel
@@ -69,12 +69,32 @@ mkdir -p artifacts
 ftlc-cuda examples/elementwise.cu -arch=sm_89 --ptx -o artifacts/elementwise.ptx
 ```
 
-For a CUBIN, put NVIDIA `ptxas` on `PATH` or set `PTXAS` to its full
+For a CUBIN with the standard driver, put NVIDIA `ptxas` on `PATH` or set `PTXAS` to its full
 path. Choose a target supported by your GPU and toolkit.
 
 ```bash
 ftlc-cuda examples/elementwise.cu -arch=sm_89 -v -o artifacts/elementwise.cubin
 ```
+
+## Build the API driver
+
+In the extracted Linux package or source tree, set up [the pinned
+frontend](#build-a-kernel) and install GNU Make, GCC, libstdc++ and
+the NVIDIA PTX Compiler headers and static library. Point
+`NVPTXCOMPILER` at the SDK directory containing `include` and `lib`
+or `lib64`. The SDK is a separate dependency.
+
+```bash
+make api NVPTXCOMPILER=/usr/local/cuda
+export FTLC_CUDA="$PWD/build/ftlc-cuda-api"
+"$FTLC_CUDA" --version
+"$FTLC_CUDA" --batch --cooperative --jobs 4 -arch=sm_89 examples/*.cu -o artifacts/images09
+```
+
+Use a fresh output directory. The API executable assembles PTX in
+memory by default. Pass `--assembler ptxas` to use an external tool.
+`FTLC_CUDA` also selects this executable for the benchmark harness.
+See the [build requirements and batch rules](docs/optimization-09.md#build-and-use).
 
 ## Fuse elementwise kernels
 
@@ -93,30 +113,32 @@ kernels remain callable with their existing argument order. Use
 disjoint inputs and output, with no other consumers of the intermediate
 arrays. See the [fusion contract and examples](docs/fusion.md).
 
-## 0.8.0 performance
+## 0.9.0 performance
 
-On the [measured revision](https://github.com/smurz/ftlc-cuda/commit/84084b278764228ad2478be9acd3685b85bb0383),
-FTLC built the 25-file C17 compiler in **104.75 ms** versus
-2,722.35 ms with GCC 13.3. The paired speedup was 25.85× on this build.
+The API driver and NVCC compiled the same 17 CUDA files under WSL with
+CUDA Toolkit 13.4.2 and `sm_89`. Both used `-O3`. FTLC CUDA used
+`--cooperative`. Each row reports medians from six alternating pairs,
+including process startup and frontend verification, with no cache or
+NVCC fallback. Speedups are medians of the paired time ratios.
 
-The CUDA comparison used the same 17 files and six alternating pairs
-on WSL, CUDA Toolkit 13.4.2 and `sm_89`. Both tools used `-O3`.
-No compiler output was reused.
+| Source to CUBIN | NVCC | FTLC CUDA API | Speedup | Target |
+| --- | ---: | ---: | ---: | --- |
+| One serial batch | 4,948.67 ms | 424.04 ms | **11.682×** | 12× missed |
+| Four concurrent files | 1,455.80 ms | 168.68 ms | **8.795×** | 7× met |
+| 17 separate CLI calls | 5,618.71 ms | 1,496.62 ms | **3.670×** | 4× missed |
 
-| Source to CUBIN | NVCC, ms | FTLC CUDA, ms | Paired speedup | Goal | Result |
-| --- | ---: | ---: | ---: | ---: | --- |
-| 17 separate CLI calls | 4,919.65 | 1,305.10 | 3.742× | 4× | Missed |
-| One serial batch | 4,728.00 | 572.97 | 8.267× | 10× | Missed |
-| Four concurrent files | 1,381.11 | 192.10 | 7.195× | 7× | Met |
+In a direct serial comparison the API driver took 438.43 ms versus
+584.96 ms for the 0.8.0 binary, a paired **1.347×** speedup.
 
-For the 99 original GPU cases, the earlier 0.8 images averaged
-**1.272× and 1.270×** over stock NVCC on an RTX 4080 Laptop.
-The median case was 1.005× and 1.003×. Both execution goals were missed.
-The C port reproduced the same CUBINs. The [full report](docs/optimization-08.md)
-covers the CPU tests, separate column and fusion results, warm cache
-behavior and reproduction commands.
+On an RTX 4080 Laptop, the original 99 cases reached **1.271× and
+1.272×** geometric mean speedup over stock NVCC. The median case reached
+1.004× and 1.006×. Both the 1.35× mean and 1.05× median goals remain open.
+The experimental `--unroll 1` setting compiled at 13.386× but reduced
+GPU speedup to about 1.23×, so the default loop settings are unchanged.
 
-The [0.6.0 report](docs/optimization-06.md) covers the previous Python release.
+The [measurement report](docs/optimization-09.md) covers the tested
+revision, all four offline targets, correctness and reproduction commands.
+See also the [0.8.0 measurements](docs/optimization-08.md).
 
 ## Choose a compilation mode
 
@@ -148,9 +170,8 @@ general CUDA preprocessor or support arbitrary CUDA libraries.
 
 ## Build from source and test
 
-Use the [source archive](https://github.com/smurz/ftlc-cuda/releases/download/v0.8.0/ftlc-cuda-0.8.0-source.tar.gz)
-or check out `v0.8.0` to reproduce that release. For development features
-use the current source tree. From the root, [set up the frontend](#build-a-kernel),
+Use the [source archive](https://github.com/smurz/ftlc-cuda/releases/download/v0.9.0/ftlc-cuda-0.9.0-source.tar.gz)
+or check out `v0.9.0`. From the project root, [set up the frontend](#build-a-kernel),
 then run the following commands with GNU Make.
 
 ```bash

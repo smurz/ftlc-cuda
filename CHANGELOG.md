@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased · 0.9
+## [0.9.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.9.0) · 2026-12-28
 
 - Add an optional C17 driver linked to NVIDIA's PTX Compiler API.
   It assembles from memory and uses a pool of threads for parallel batches.
@@ -8,6 +8,12 @@
   uncached API batches. Keep individual outputs and atomic publication.
 - Add explicit assembler selection, separate cache identities and
   [offline ELF and GPU validation](docs/optimization-09.md).
+- Include the C17 sources and Makefile in the Linux binary archive.
+  Run `make api` there with a local NVIDIA SDK to build `ftlc-cuda-api`.
+  The prebuilt `ftlc-cuda` continues to use external `ptxas`.
+- In separate paired tests, the API driver compiled a serial batch of
+  17 files 1.347× faster than 0.8.0 and 11.682× faster than NVCC.
+  GPU execution stayed near 0.8.0. See [measurements](docs/optimization-09.md).
 
 ## [0.8.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.8.0) · 2026-12-28
 

@@ -32,7 +32,9 @@ test "$("$driver" --version)" = "ftlc-cuda $version (C17)"
 install -Dm755 "$driver" "$pkg/bin/ftlc-cuda"
 install -m644 "$src/LICENSE" "$pkg/LICENSE"
 install -m644 "$src/docs/binary.md" "$pkg/README.md"
-cp -r "$src/examples" "$pkg/examples"
+# Build the API variant against the user's SDK, even from the binary archive.
+install -m644 "$src/Makefile" "$pkg/Makefile"
+cp -r "$src/examples" "$src/src" "$pkg/"
 tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -cf - "$pkg" |
     gzip -n > "dist/$pkg.tar.gz"
 cd dist

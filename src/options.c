@@ -1,9 +1,9 @@
 #include "driver.h"
 
 #ifdef FTLC_PTX_API
-#define DRIVER_BANNER "ftlc-cuda 0.9.0-dev (C17, NVIDIA PTX Compiler API)"
+#define DRIVER_BANNER "ftlc-cuda 0.9.0 (C17, NVIDIA PTX Compiler API)"
 #else
-#define DRIVER_BANNER "ftlc-cuda 0.9.0-dev (C17)"
+#define DRIVER_BANNER "ftlc-cuda 0.9.0 (C17)"
 #endif
 
 static Str env(Str name, Str fallback) {
