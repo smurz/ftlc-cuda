@@ -10,10 +10,10 @@ Your host program loads and launches the kernels.
 [What's new](CHANGELOG.md) · [CLI guide](docs/cli.md) ·
 [Benchmarks](docs/optimization-09.md) · [License](LICENSE)
 
-**0.9.0 adds in-memory assembly and shared frontend work for batches.**
-On our 17-file benchmark the API build compiled **1.35× faster than
-0.8.0** and **11.68× faster than NVCC** in separate paired comparisons.
-[GPU execution](#090-performance) stayed close to 0.8.0.
+In [benchmarks against NVCC](#ftlc-cuda-090-vs-nvcc), the FTLC CUDA 0.9.0
+API driver compiled 17 files in one serial batch **11.68× faster**.
+On an RTX 4080 Laptop, GPU execution averaged **1.27× faster** across
+99 test cases.
 
 The native C17 compiler runs on Linux x86-64 and WSL without Python.
 It supports 40 guarded GPU schedules, [kernel fusion](docs/fusion.md),
@@ -113,32 +113,37 @@ kernels remain callable with their existing argument order. Use
 disjoint inputs and output, with no other consumers of the intermediate
 arrays. See the [fusion contract and examples](docs/fusion.md).
 
-## 0.9.0 performance
+## FTLC CUDA 0.9.0 vs NVCC
 
-The API driver and NVCC compiled the same 17 CUDA files under WSL with
-CUDA Toolkit 13.4.2 and `sm_89`. Both used `-O3`. FTLC CUDA used
-`--cooperative`. Each row reports medians from six alternating pairs,
-including process startup and frontend verification, with no cache or
-NVCC fallback. Speedups are medians of the paired time ratios.
+### Compilation
 
-| Source to CUBIN | NVCC | FTLC CUDA API | Speedup | Target |
-| --- | ---: | ---: | ---: | --- |
-| One serial batch | 4,948.67 ms | 424.04 ms | **11.682×** | 12× missed |
-| Four concurrent files | 1,455.80 ms | 168.68 ms | **8.795×** | 7× met |
-| 17 separate CLI calls | 5,618.71 ms | 1,496.62 ms | **3.670×** | 4× missed |
+The [API driver](#build-the-api-driver) and NVCC compiled the same 17
+CUDA files under WSL with CUDA Toolkit 13.4.2 and `sm_89`. Both used
+`-O3`. FTLC CUDA used `--cooperative` with no output cache or NVCC
+fallback. Timings include process startup and frontend verification.
+Each row shows median times and the median of six paired speedup ratios,
+alternating which compiler ran first.
 
-In a direct serial comparison the API driver took 438.43 ms versus
-584.96 ms for the 0.8.0 binary, a paired **1.347×** speedup.
+| Source to CUBIN | NVCC | FTLC CUDA API | Speedup |
+| --- | ---: | ---: | ---: |
+| One serial batch | 4,948.67 ms | 424.04 ms | **11.682×** |
+| Four concurrent files | 1,455.80 ms | 168.68 ms | **8.795×** |
+| 17 separate CLI calls | 5,618.71 ms | 1,496.62 ms | **3.670×** |
 
-On an RTX 4080 Laptop, the original 99 cases reached **1.271× and
-1.272×** geometric mean speedup over stock NVCC. The median case reached
-1.004× and 1.006×. Both the 1.35× mean and 1.05× median goals remain open.
-The experimental `--unroll 1` setting compiled at 13.386× but reduced
-GPU speedup to about 1.23×, so the default loop settings are unchanged.
+### GPU execution
 
-The [measurement report](docs/optimization-09.md) covers the tested
-revision, all four offline targets, correctness and reproduction commands.
-See also the [0.8.0 measurements](docs/optimization-08.md).
+Two runs on an RTX 4080 Laptop compared FTLC CUDA with stock NVCC
+across 99 cases. Each pair used identical inputs and launch geometry.
+GPU timings exclude compilation and module loading.
+
+| FTLC CUDA vs NVCC | Run 1 · 18 pairs | Run 2 · 24 pairs |
+| --- | ---: | ---: |
+| Geometric mean speedup by kernel and input size | **1.271×** | **1.272×** |
+| Median case speedup | 1.004× | 1.006× |
+| Cases faster than NVCC | 66 / 99 | 66 / 99 |
+
+See the [measurement report](docs/optimization-09.md) for correctness
+checks, hardware details and reproduction commands.
 
 ## Choose a compilation mode
 
