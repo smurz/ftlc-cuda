@@ -34,6 +34,25 @@ the tools on `PATH`. For the optional fallback, NVCC must recognize
 the input's headers, flags and target. Compiler verification and
 assembly errors stop the build. Keep inputs and tools trusted.
 
+## Select an assembler in 0.9 development builds
+
+The default `make` executable uses external `ptxas`. The optional
+[`make api` build](optimization-09.md) produces `build/ftlc-cuda-api`
+and selects the linked NVIDIA library by default. Both builds support
+`--assembler ptxas`. This option uses `PTXAS` or the executable on `PATH`.
+An explicit `--ptxas FILE` also selects external assembly. It conflicts
+with `--assembler api`. The API path ignores `PTXAS` and never silently
+retries a failed assembly with another tool. `--ptx` skips assembly.
+
+The API build uses one compiler handle per request and up to `--jobs`
+threads for a batch. For small uncached API batches, eligible files
+share a frontend call. Each source still has its own PTX and output.
+`-v` prints the shared file and entry counts. In this mode the per-file
+frontend number excludes the shared work. Measure wall time for the
+whole batch. Cache-enabled builds keep per-source IR. The CUBIN cache
+tracks the driver image for the statically linked assembler and the
+assembler executable for external builds.
+
 ## Reuse unchanged work
 
 ```bash

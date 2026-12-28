@@ -2,7 +2,8 @@
 
 Compile device-only CUDA C++ kernels to PTX or CUBIN from Linux or WSL.
 FTLC CUDA uses the [FTLC 0.4.26 frontend](https://github.com/rysana-os/ftlc/releases/tag/0.4.26),
-lowers its typed IR to PTX, and calls NVIDIA `ptxas` for CUBIN output.
+lowers its typed IR to PTX, and assembles CUBIN with NVIDIA `ptxas` or
+the optional [PTX Compiler API](docs/optimization-09.md).
 Your host program loads and launches the kernels.
 
 [Download 0.8.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.8.0) ·
@@ -14,6 +15,14 @@ FTLC 0.4.26 builds the compiler itself. You can compile CUDA kernels
 without Python. The release includes 40 guarded schedules, parallel
 batches, [kernel fusion](docs/fusion.md), measured schedule profiles
 and an [optional cache](docs/cli.md#reuse-unchanged-work).
+
+**0.9 development builds** can assemble PTX in memory. From a source checkout
+with the NVIDIA PTX Compiler headers and static library, run `make api`
+and invoke `build/ftlc-cuda-api`. The [development notes](docs/optimization-09.md)
+cover installation and measurements. The original serial batch compiled
+**1.35× faster than the 0.8.0 release** and **11.68× faster than NVCC**
+in separate paired tests on WSL. GPU execution stayed near 0.8.0 levels.
+The published 0.8.0 binaries use the external assembler.
 
 ## Install the binary
 
@@ -140,7 +149,8 @@ general CUDA preprocessor or support arbitrary CUDA libraries.
 ## Build from source and test
 
 Use the [source archive](https://github.com/smurz/ftlc-cuda/releases/download/v0.8.0/ftlc-cuda-0.8.0-source.tar.gz)
-or check out `v0.8.0`. From its root, [set up the frontend](#build-a-kernel),
+or check out `v0.8.0` to reproduce that release. For development features
+use the current source tree. From the root, [set up the frontend](#build-a-kernel),
 then run the following commands with GNU Make.
 
 ```bash

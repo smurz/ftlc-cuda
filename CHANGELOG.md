@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased · 0.9
+
+- Add an optional C17 driver linked to NVIDIA's PTX Compiler API.
+  It assembles from memory and uses a pool of threads for parallel batches.
+- Share one FTLC frontend invocation across independent kernels in small
+  uncached API batches. Keep individual outputs and atomic publication.
+- Add explicit assembler selection, separate cache identities and
+  [offline ELF and GPU validation](docs/optimization-09.md).
+
 ## [0.8.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.8.0) · 2026-12-28
 
 This release includes the work from the 0.7 development branch.

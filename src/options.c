@@ -1,6 +1,10 @@
 #include "driver.h"
 
-#define DRIVER_BANNER "ftlc-cuda 0.8.0 (C17)"
+#ifdef FTLC_PTX_API
+#define DRIVER_BANNER "ftlc-cuda 0.9.0-dev (C17, NVIDIA PTX Compiler API)"
+#else
+#define DRIVER_BANNER "ftlc-cuda 0.9.0-dev (C17)"
+#endif
 
 static Str env(Str name, Str fallback) {
     Str value = getenv(name);
@@ -16,6 +20,7 @@ static void usage(void) {
          "  --specialize-zero ENTRY.ARG  --auto-specialize  --optimize-ptx\n"
          "  --fuse NAME=FIRST,SECOND,...  --tuning-profile JSON\n"
          "  --keep NEW_DIR  --cache-dir DIR  --fallback-nvcc\n"
+         "  --assembler ptxas|api  (api requires the optional make api build)\n"
          "  --ftlc FILE  --ptxas FILE  --nvcc FILE  -v  -O3");
 }
 Options options(int argc, char **argv) {
@@ -24,7 +29,8 @@ Options options(int argc, char **argv) {
                  .ftlc = env("FTLC", "ftlc"),
                  .ptxas = env("PTXAS", "ptxas"),
                  .nvcc = env("NVCC", "nvcc")};
-    bool jobs = false, literal = false;
+    bool jobs = false, literal = false, tool_override = false;
+    Str assembler = NULL;
     for (int i = 1; i < argc; i++) {
         Str key = argv[i];
         if (literal || *key != '-') {
@@ -69,8 +75,14 @@ Options options(int argc, char **argv) {
                 jobs = true;
                 o.jobs = number(value);
             } else if (eq(key, "--ftlc")) o.ftlc = value;
-            else if (eq(key, "--ptxas")) o.ptxas = value;
-            else if (eq(key, "--nvcc")) o.nvcc = value;
+            else if (eq(key, "--ptxas")) {
+                o.ptxas = value;
+                tool_override = true;
+            } else if (eq(key, "--assembler")) {
+                if (assembler || (!eq(value, "api") && !eq(value, "ptxas")))
+                    fail("expected one assembler: api or ptxas");
+                assembler = value;
+            } else if (eq(key, "--nvcc")) o.nvcc = value;
             else if (eq(key, "--keep")) o.keep = value;
             else if (eq(key, "--cache-dir")) o.cache = value;
             else if (eq(key, "--tuning-profile")) o.profile = value;
@@ -82,6 +94,12 @@ Options options(int argc, char **argv) {
             } else fail("unknown option %s", key);
         }
     }
+    if (assembler && eq(assembler, "api") && tool_override) fail("--ptxas conflicts with --assembler api");
+#ifdef FTLC_PTX_API
+    o.api = assembler ? eq(assembler, "api") : !tool_override;
+#else
+    if (assembler && eq(assembler, "api")) fail("this driver lacks the PTX Compiler API, use make api");
+#endif
     if (!among(o.arch, "sm_86 sm_89 sm_90 sm_120") || strchr(o.arch, ' ')) fail("unsupported architecture %s", o.arch);
     if (jobs && (!o.batch || !o.jobs)) fail("--jobs requires --batch and a positive integer");
     if (o.cooperative && (o.plain || o.ptx_input)) fail("cooperative scheduling requires optimized CUDA");

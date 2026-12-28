@@ -37,7 +37,7 @@ jobs:
       - name: Run offline tests and translate every example with the installed CLI
         run: |
           python -B -m unittest discover -v
-          test "$(ftlc-cuda --version)" = 'ftlc-cuda 0.8.0 (C17)'
+          test "$(ftlc-cuda --version)" = 'ftlc-cuda 0.9.0-dev (C17)'
           cd artifacts
           mkdir empty-path
           PATH="$PWD/empty-path" ../build/ftlc-cuda ../examples/softmax.cu --ptx -o isolated.ptx
@@ -71,3 +71,14 @@ jobs:
           cmp first.ptx repeated.ptx
           grep -q '^.visible .entry prob(' repeated.ptx
           grep -q '^.visible .entry permute(' repeated.ptx
+      - name: Test the optional PTX Compiler API without a GPU
+        run: |
+          sdk=libnvptxcompiler-linux-x86_64-13.4.92-archive.tar.xz
+          curl -fL --retry 2 "https://developer.download.nvidia.com/compute/cuda/redist/libnvptxcompiler/linux-x86_64/$sdk" -o artifacts/sdk.tar.xz
+          echo '6b40eb5833c745568f575633381e1fec369f6fa1313b3efe3dd7783f353819cd  artifacts/sdk.tar.xz' | sha256sum -c -
+          mkdir artifacts/sdk
+          tar -xJf artifacts/sdk.tar.xz --strip-components=1 -C artifacts/sdk
+          make api NVPTXCOMPILER="$PWD/artifacts/sdk" CFLAGS="-O3 -std=c17 -Wall -Wextra -Werror"
+          export FTLC_CUDA="$PWD/build/ftlc-cuda-api"
+          "$FTLC_CUDA" --version | grep -F 'NVIDIA PTX Compiler API'
+          python -B -m unittest discover -v

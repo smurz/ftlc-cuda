@@ -6,6 +6,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef FTLC_PTX_API
+#include <spawn.h>
+#endif
 
 bool exists(Str path) {
     struct stat st;
@@ -55,6 +58,16 @@ Str executable(Str path) {
     }
     fail("cannot find executable %s", path);
 }
+static bool write_all(int fd, const char *data, size_t n) {
+    while (n) {
+        ssize_t written = write(fd, data, n);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        data += written;
+        n -= written;
+    }
+    return true;
+}
 static bool transfer(Str src, int dst) {
     int fd = open(src, O_RDONLY);
     if (fd < 0) return false;
@@ -67,14 +80,7 @@ static bool transfer(Str src, int dst) {
             ok = n == 0;
             break;
         }
-        for (ssize_t done = 0; done < n;) {
-            ssize_t written = write(dst, buf + done, n - done);
-            if (written <= 0) {
-                ok = false;
-                break;
-            }
-            done += written;
-        }
+        ok = write_all(dst, buf, (size_t)n);
     }
     close(fd);
     return ok;
@@ -85,23 +91,49 @@ void copy_file(Str src, Str dest) {
     bool ok = transfer(src, fd);
     if (close(fd) || !ok) fail("cannot copy %s", src);
 }
-void publish(Str from, Str to) {
+static void publish_output(Str from, const void *data, size_t size, Str to) {
     char *tmp = (char *)fmt("%s/.ftlc-XXXXXX", directory(to));
     int fd = mkstemp(tmp);
     if (fd < 0) fail("cannot create temporary output for %s", to);
-    bool ok = transfer(from, fd);
+    bool ok = from ? transfer(from, fd) : write_all(fd, data, size);
     if (close(fd) || !ok || rename(tmp, to)) {
         unlink(tmp);
         fail("cannot publish %s", to);
     }
 }
+void publish(Str from, Str to) {
+    publish_output(from, NULL, 0, to);
+}
+void publish_bytes(const void *data, size_t size, Str to) {
+    publish_output(NULL, data, size, to);
+}
+#ifdef FTLC_PTX_API
+// A multithreaded driver must not run the normal libc setup path after fork.
+static pid_t spawn_tool(Str dir, Str *cmd, Str output, Str errors) {
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (rc) fail("cannot initialize process actions: %s", strerror(rc));
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+    if (dir) rc = posix_spawn_file_actions_addchdir_np(&actions, dir);
+    if (!rc && output) rc = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output, flags, 0600);
+    if (!rc && errors) {
+        if (output && eq(output, errors)) rc = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+        else rc = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, errors, flags, 0600);
+    }
+    pid_t pid;
+    if (!rc) rc = posix_spawn(&pid, cmd[0], &actions, NULL, (char *const *)cmd, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc) fail("cannot launch %s: %s", cmd[0], strerror(rc));
+    return pid;
+}
+#else
 static void redirect(Str path, int target) {
     if (!path) return;
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0 || dup2(fd, target) < 0) _exit(126);
     if (fd != target) close(fd);
 }
-int invoke(Str dir, Str *cmd, Str output, Str errors) {
+static pid_t spawn_tool(Str dir, Str *cmd, Str output, Str errors) {
     fflush(NULL);
     pid_t pid = fork();
     if (pid < 0) fail("cannot launch %s", cmd[0]);
@@ -114,6 +146,11 @@ int invoke(Str dir, Str *cmd, Str output, Str errors) {
         execvp(cmd[0], (char *const *)cmd);
         _exit(127);
     }
+    return pid;
+}
+#endif
+int invoke(Str dir, Str *cmd, Str output, Str errors) {
+    pid_t pid = spawn_tool(dir, cmd, output, errors);
     int status;
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR) fail("wait failed");

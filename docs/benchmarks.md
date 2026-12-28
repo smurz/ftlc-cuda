@@ -1,8 +1,9 @@
 # Comparing FTLC and NVCC
 
-Run from the [0.8.0 source tree](../README.md#build-from-source-and-test) after building the native driver.
-Use the [0.6.0 protocol](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/benchmarks.md)
-to reproduce the previous release.
+Run from the [source tree](../README.md#build-from-source-and-test) after building the native driver.
+For 0.9, see the [API build and validation commands](optimization-09.md).
+Use the [0.8.0 protocol](https://github.com/smurz/ftlc-cuda/blob/v0.8.0/docs/benchmarks.md)
+and tagged checkout to reproduce that release.
 
 ```bash
 python3 -m pip install 'numpy>=2'
@@ -80,7 +81,7 @@ process exit. The harness verifies every output against the corresponding
 per-file hash after stopping the clock.
 
 The score is the median of the six paired wall-time ratios (NVCC / FTLC).
-The serial performance thresholds are 10× for a batch and 4× for separate
+The 0.9 serial performance thresholds are 12× for a batch and 4× for separate
 invocations. For the latter, omit `--batch`
 and use a fresh directory in both timing commands. A missed target causes
 `verify_timing.py` to exit nonzero after reporting the score. The verifier

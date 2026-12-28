@@ -53,6 +53,8 @@ def prepare(args, work):
              "nvcc": [os.getenv("NVCC", "nvcc"), "-std=c++20", "--cubin", "-O3"]}
     if args.cooperative:
         tools["ftlc"].append("--cooperative")
+    if getattr(args, "unroll", None) is not None:
+        tools["ftlc"].extend(["--unroll", str(args.unroll)])
     if args.no_fmad:
         tools["nvcc"].append("--fmad=false")
     version = subprocess.check_output([tools["nvcc"][0], "--version"], text=True, env=env)
@@ -160,6 +162,7 @@ def main():
     parser.add_argument("--arch", default="sm_89")
     parser.add_argument("--pairs", type=int, default=DEFAULT_PAIRS)
     parser.add_argument("--cooperative", action="store_true", help="measure cooperative FTLC lowering")
+    parser.add_argument("--unroll", type=int, choices=(1, 2, 4, 8, 16, 32), help="separate loop ablation")
     parser.add_argument("--batch", action="store_true", help="time one complete build")
     parser.add_argument("--jobs", type=int, default=1, help="limit concurrent sources in both batch builds")
     parser.add_argument("--no-fmad", action="store_true")

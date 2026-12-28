@@ -80,7 +80,7 @@ static void fallback(Options *o, Str src, Str dest, Str work) {
     check_image(target, o->ptx);
     publish(target, dest);
 }
-static Str frontend(Options *o, Module mod, Str tool, Str work) {
+Str frontend(Options *o, Module mod, Str tool, Str work) {
     Str cpp = fmt("%s/device.cpp", work), ir = fmt("%s/device.ir", work), log = fmt("%s/front.log", work);
     Str adapted = adapt(mod);
     text_file(cpp, adapted);
@@ -111,29 +111,51 @@ static Str settings(Tuning t) {
     return fmt("%u/%u/%u/%u/%u/%u/%u/%u", t.sparse_group, t.sparse_depth, t.stream_depth, t.soft_group, t.fragments,
                t.matrix_depth, t.matrix_unroll, t.vector_unroll);
 }
-static void lower_file(Options *o, Module mod, Str source, Str ir, Str work, Str ptx) {
-    Str log = fmt("%s/ptx.log", work);
-    Cache c = {0};
-    if (o->cache) {
-        Str key = fmt("%s %s %s %s %d %d %d %u %s\n%s\n%s", o->backend_id, checksum_text(source, work),
-                      checksum_text(ir, work), o->arch, o->plain, o->cooperative, o->automatic, o->unroll,
-                      settings(o->tune), quoted(arguments(o->guards)), quoted(arguments(o->fusions)));
-        c = entry(o, work, "ptx", key);
+static Str lower_file(Options *o, Module mod, Str source, Str ir, Str work, Str ptx) {
+    if (!o->cache) {
+        Str text = translate(mod, ir, o);
+        if (o->verbose && o->schedule_log) fprintf(stderr, "%s", o->schedule_log);
+        return text;
     }
+    Str log = fmt("%s/ptx.log", work);
+    Str key = fmt("%s %s %s %s %d %d %d %u %s\n%s\n%s", o->backend_id, checksum_text(source, work),
+                  checksum_text(ir, work), o->arch, o->plain, o->cooperative, o->automatic, o->unroll,
+                  settings(o->tune), quoted(arguments(o->guards)), quoted(arguments(o->fusions)));
+    Cache c = entry(o, work, "ptx", key);
     if (!cached(o, c, "ptx", ptx, log)) {
         text_file(ptx, translate(mod, ir, o));
         text_file(log, o->schedule_log ? o->schedule_log : "");
         save(c, ptx, log);
     }
     if (o->verbose) fprintf(stderr, "%s", read_text(log));
+    return read_text(ptx);
 }
-static Str assemble(Options *o, Str work, Str ptx) {
+static void report_assembly(Options *o, Str notes) {
+    if (o->verbose || strstr(notes, "warning") || strstr(notes, "Warning")) fprintf(stderr, "%s", notes);
+}
+static void assemble(Options *o, Str work, Str text, Str dest) {
+    Str ptx = fmt("%s/device.ptx", work);
     Str image = fmt("%s/device.cubin", work), log = fmt("%s/ptxas.log", work);
-    Str tool = executable(o->ptxas);
+    Str tool = o->api ? NULL : executable(o->ptxas);
     Cache c = {0};
-    if (o->worker && o->cache) o->assembler_id = digest(tool, work);
-    if (o->cache) c = entry(o, work, "cubin", fmt("%s %s -v %s", o->assembler_id, o->arch, digest(ptx, work)));
-    if (!cached(o, c, "cubin", image, log)) {
+    if (tool && o->worker && o->cache) o->assembler_id = digest(tool, work);
+    if (o->cache) c = entry(o, work, "cubin", fmt("%s %s -v %s", o->assembler_id, o->arch, checksum_text(text, work)));
+    if (cached(o, c, "cubin", image, log)) check_image(image, false);
+    else {
+#ifdef FTLC_PTX_API
+        if (o->api) {
+            Image result = compile_ptx(text, o->arch);
+            report_assembly(o, result.notes);
+            if (c.file) {
+                write_bytes(image, result.data, result.size);
+                text_file(log, result.notes);
+                save(c, image, log);
+            }
+            publish_bytes(result.data, result.size, dest);
+            return;
+        }
+#endif
+        text_file(ptx, text);
         Str cmd[] = {tool, fmt("-arch=%s", o->arch), "device.ptx", "-o", "device.cubin", "-v", NULL};
         if (invoke(work, cmd, log, log)) {
             fprintf(stderr, "%s", read_text(log));
@@ -142,9 +164,8 @@ static Str assemble(Options *o, Str work, Str ptx) {
         check_image(image, false);
         save(c, image, log);
     }
-    Str notes = read_text(log);
-    if (o->verbose || strstr(notes, "warning") || strstr(notes, "Warning")) fprintf(stderr, "%s", notes);
-    return image;
+    report_assembly(o, read_text(log));
+    publish(image, dest);
 }
 static bool parse_or_fallback(Str text, Module *mod) {
     jmp_buf target;
@@ -158,7 +179,7 @@ static bool parse_or_fallback(Str text, Module *mod) {
     on_error = parent;
     return true;
 }
-static bool translate_or_fallback(Options *o, Module mod, Str source, Str ir, Str work, Str ptx) {
+static bool translate_or_fallback(Options *o, Module mod, Str source, Str ir, Str work, Str *ptx) {
     jmp_buf target;
     jmp_buf *parent = on_error;
     on_error = &target;
@@ -166,11 +187,12 @@ static bool translate_or_fallback(Options *o, Module mod, Str source, Str ir, St
         on_error = parent;
         return false;
     }
-    lower_file(o, mod, source, ir, work, ptx);
+    *ptx = lower_file(o, mod, source, ir, work, fmt("%s/device.ptx", work));
     on_error = parent;
     return true;
 }
-void compile(Options *o, Str tool, Str src, Str dest, Str work) {
+void compile(Options *o, Str tool, const Job *job, Str work) {
+    Str src = job->src, dest = job->dest;
     struct stat a, b;
     if (!stat(src, &a) && !stat(dest, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
         fail("output would overwrite input");
@@ -179,31 +201,31 @@ void compile(Options *o, Str tool, Str src, Str dest, Str work) {
         mkdirs(o->keep);
     }
     double start = now(), front = start;
-    Str source = read_text(src), ptx = fmt("%s/device.ptx", work);
+    Str source = job->source ? job->source : read_text(src), ptx = NULL;
     List names = {0};
     if (o->ptx_input) {
-        text_file(ptx, guard_ptx(source, o));
+        ptx = guard_ptx(source, o);
         push(&names, "PTX input");
     } else {
-        Module mod;
-        if (!parse_or_fallback(source, &mod)) {
+        Module mod = job->module;
+        if (!mod.n && !parse_or_fallback(source, &mod)) {
             fallback(o, src, dest, work);
             return;
         }
         EACH(i, mod) push(&names, mod.v[i].name);
         EACH(i, o->fusions) push(&names, slice(o->fusions.v[i], strcspn(o->fusions.v[i], "=")));
-        Str ir = frontend(o, mod, tool, work);
+        Str ir = job->ir ? job->ir : frontend(o, mod, tool, work);
         front = now();
-        if (!translate_or_fallback(o, mod, source, ir, work, ptx)) {
+        if (!translate_or_fallback(o, mod, source, ir, work, &ptx)) {
             fallback(o, src, dest, work);
             return;
         }
     }
     double translated = now();
-    if (o->keep) copy_file(ptx, fmt("%s/device.ptx", o->keep));
-    Str result = o->ptx ? ptx : assemble(o, work, ptx);
-    check_image(result, o->ptx);
-    publish(result, dest);
+    if (!ptx || !*ptx) fail("empty PTX");
+    if (o->keep) text_file(fmt("%s/device.ptx", o->keep), ptx);
+    if (o->ptx) publish_bytes(ptx, strlen(ptx), dest);
+    else assemble(o, work, ptx, dest);
     if (o->verbose)
         fprintf(stderr, "entries %s\nfrontend %.4fs, PTX %.4fs, assembly %.4fs\n", join(names, ", "), front - start,
                 translated - front, now() - translated);

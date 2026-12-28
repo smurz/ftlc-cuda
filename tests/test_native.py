@@ -27,7 +27,7 @@ def reference(text, arch="sm_89", **opts):
 
 
 @unittest.skipUnless(os.environ.get("FTLC"), "requires pinned frontend and a native build")
-class Native(unittest.TestCase):
+class DriverCase(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -43,6 +43,8 @@ class Native(unittest.TestCase):
             self.assertGreater(result.returncode, 0, result.stderr)
         return result
 
+
+class Native(DriverCase):
     def build(self, *args, ok=True):
         return self.invoke(self.src, "--ptx", *args, "-o", self.dest, ok=ok)
 

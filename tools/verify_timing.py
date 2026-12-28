@@ -15,7 +15,7 @@ from time_compile import DEFAULT_PAIRS, ORDER_SEED, ROOT, file_summary
 sys.path.insert(0, str(ROOT))
 from benchmarks.native import compiler, FTLC_SHA256
 
-BATCH_GOAL = 10.0  # Serial 0.8 target, no cached intermediates.
+BATCH_GOAL = 12.0  # Serial 0.9 target, no cached intermediates.
 PARALLEL_GOAL = 7.0  # Matched four-worker builds.
 PARALLEL_JOBS = 4
 FILE_GOAL = 4.0  # Separate CLI invocations per translation unit.
@@ -33,7 +33,7 @@ def inventory(directory, sources):
     return {f.name: sha256(f.read_bytes()).hexdigest() for f in selected if f.is_file()}
 
 
-def verify(directory, build, jobs=1):
+def verify(directory, build, jobs=1, unroll=None):
     config = json.loads((directory / "config.json").read_text())
     rows = iter(json.loads(line) for line in (directory / "samples.jsonl").read_text().splitlines())
     sources = inventory(ROOT / "examples", True)
@@ -49,7 +49,10 @@ def verify(directory, build, jobs=1):
     require(config["ftlc"] == FTLC_SHA256 and config["package"] == inventory(ROOT / "src", False)
             and config["driver"] == sha256(compiler().read_bytes()).hexdigest(),
             "changed compiler")
-    require(tools["ftlc"][1:] == ["-O3", "--cooperative"], "unexpected FTLC flags")
+    flags = ["-O3", "--cooperative"]
+    if unroll is not None:
+        flags.extend(["--unroll", str(unroll)])
+    require(tools["ftlc"][1:] == flags, "unexpected FTLC flags")
     require(tools["nvcc"][1:] == ["-std=c++20", "--cubin", "-O3"], "unexpected NVCC flags")
     require(config["nvcc"].strip() and config["python"].strip(), "missing tool versions")
 
@@ -144,6 +147,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--build", required=True, type=Path)
+    parser.add_argument("--unroll", type=int, choices=(1, 2, 4, 8, 16, 32), help="require this ablation")
     parser.add_argument("--jobs", type=int, default=1, help="expected concurrency for a parallel comparison")
     args = parser.parse_args()
-    verify(args.directory, args.build, args.jobs)
+    verify(args.directory, args.build, args.jobs, args.unroll)

@@ -83,7 +83,7 @@ typedef struct {
 } Tuning;
 typedef struct {
     Str arch, ftlc, ptxas, nvcc, output, keep, cache, profile, backend_id, assembler_id, schedule_log;
-    bool ptx, verbose, cooperative, plain, fallback, automatic, ptx_input, batch, worker;
+    bool ptx, verbose, cooperative, plain, fallback, automatic, ptx_input, batch, worker, api;
     unsigned jobs, unroll;
     Tuning tune;
     List sources, guards, fusions;

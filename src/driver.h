@@ -15,8 +15,25 @@ bool exists(Str path);
 void mkdirs(Str path);
 void copy_file(Str from, Str to);
 void publish(Str from, Str to);
+void publish_bytes(const void *data, size_t size, Str to);
+#ifdef FTLC_PTX_API
+typedef struct {
+    void *data;
+    size_t size;
+    Str notes;
+} Image;
+Image compile_ptx(Str ptx, Str arch);
+#endif
 int invoke(Str dir, Str *cmd, Str output, Str errors);
 Str digest(Str file, Str work);
 Str checksum_text(Str text, Str work);
 Str stage(Options *o, Str root);
-void compile(Options *o, Str tool, Str src, Str output, Str work);
+typedef struct {
+    Str src, dest;
+    size_t cost;
+    Str source, ir;
+    Module module;
+} Job;
+Str frontend(Options *o, Module mod, Str tool, Str work);
+void group_frontend(Options *o, Job *jobs, Str tool, Str root);
+void compile(Options *o, Str tool, const Job *job, Str work);
