@@ -1,28 +1,32 @@
-# FTLC CUDA 0.6 development preview
+# FTLC CUDA 0.6.0 performance and verification
 
-These measurements use the pre-fusion commit `d9bbbdb`. Check out that
-revision for the original compiler timing protocol. See the separate
-[map fusion evaluation](fusion.md) for multi-kernel results.
+This report covers the 17-file build and individual kernels. The
+[fusion evaluation](fusion.md#evaluation) compares complete pipelines
+with separate launches and hand-fused NVCC. Its results are scored
+independently.
 
-The preview recognizes 15 computations and retains the 0.5 timing corpus.
-It has **not met the release criteria**. All results below use the opt-in
-`--cooperative` mode and stock NVCC with contraction enabled.
+The 0.6.0 release adds five schedules, a compiler worker and opt-in
+fusion. Of the original four performance targets, only the batch build
+target was reached. The performance checks retain their original thresholds.
+A nonzero performance verdict can accompany correct output. The table
+below and the per-seed GPU table give the measured values.
 
 ## Build performance
 
-| Mode | NVCC median | FTLC median | Speedup | Required |
+| Mode | NVCC median | FTLC median | Speedup | Target |
 | --- | ---: | ---: | ---: | ---: |
-| One invocation per batch | 5.972 s | 0.775 s | 7.639x | 7x |
-| One invocation per file | 6.067 s | 2.136 s | 2.905x | 3x |
+| One invocation per batch | 4.668 s | 0.664 s | 7.082× | ≥7× |
+| One invocation per file | 5.093 s | 1.767 s | 2.851× | ≥3× |
 
-These measurements used Python 3.12.3, FTLC 0.4.26 and CUDA Toolkit
-13.4.2 targeting `sm_89`. The six batch ratios in order were 7.56x,
-7.72x, 7.89x, 7.83x, 6.67x and 6.46x. The batch verifier accepted
-the median. Separate invocations ranged from 1.64x on `matrix.cu` to
-4.86x on `conversions.cu`. The separate-invocation verifier rejected
-the overall score. A preliminary build measured 7.146x and 2.802x.
-The final build also overlaps backend imports with IR generation.
-Timing variance prevents attributing the full difference to this edit.
+The release compiler used Python 3.12.3, FTLC 0.4.26 and CUDA Toolkit
+13.4.2 targeting `sm_89` on an Intel Core i9-13900H under WSL. The
+builds use `--cooperative` and stock NVCC with contraction enabled.
+The six batch ratios in order were 7.304×, 6.931×, 6.981×, 7.110×,
+7.054× and 7.253×. The batch verifier accepted the median. Separate
+invocations ranged from 1.656× on `matrix.cu` to 4.820× on
+`conversions.cu`. The separate-invocation verifier rejected the
+overall score. The pre-fusion commit [d9bbbdb](https://github.com/smurz/ftlc-cuda/commit/d9bbbdb049a22d423c878a53db8a68b520842e3b)
+measured 7.639× and 2.905×. The release figures use fresh compiler timings.
 
 The two compiler commands run serially in alternating order on a warm
 local Linux filesystem under WSL. Each round uses the same shuffled order
@@ -132,7 +136,7 @@ The second schedule increased assembly cost for this new module.
 
 ## Checks
 
-The CPU suite ran 62 tests with FTLC and NumPy. GPU validation checked
+The 0.6.0 CPU suite ran 70 tests with FTLC and NumPy. GPU validation checked
 272 untimed fixtures against both compilers. The original 96 are intact.
 The rest cover new row operations, incomplete grids, matrix tiles, scalar
 fallback and dispatch boundaries. A separate worker smoke test regenerated
@@ -144,8 +148,12 @@ Offline assembly and resource checks covered 56 images and 104 kernel
 entries per target for `sm_86`, `sm_89`, `sm_90` and `sm_120`. The highest
 reported register count was 72 per thread with no reported spills.
 The build verifier checked all 15 schedule names on each target. Only
-`sm_89` ran on hardware. A batch built from the preview wheel reproduced
-all 18 FTLC CUBINs for that GPU byte for byte.
+`sm_89` ran on hardware. For release verification we rebuilt all 18 FTLC CUBINs for
+that GPU from the 0.6.0 wheel and compared them byte for byte with
+the images used in the original GPU tests. The individual GPU results
+come from those tests at `d9bbbdb`. The fusion runs used `5b578b5`.
+The release wheel reproduced the measured fused CUBIN as well.
+No new GPU timings were taken during packaging.
 
 Development trials also tested wider load and store operations, fewer
 active blocks and faster assembler modes. Vectorized maps regressed on
@@ -159,7 +167,11 @@ Use the [installation instructions](../README.md#build-a-kernel) and
 build and a new file for every run. Keep the CPU measurements serial.
 Run the score verifiers independently so a missed threshold remains
 visible. The GPU commands require an idle, reserved device and external
-contention monitoring.
+contention monitoring. The published separate-invocation score and both
+individual GPU scores fall below their thresholds. When these scores
+are reproduced, `verify_timing.py` for the per-file run and
+`benchmarks.confirm` exit nonzero. Inspect the output to distinguish
+a performance miss from invalid data or a correctness failure.
 
 ```bash
 python3 -B -m unittest discover -v

@@ -1,11 +1,32 @@
 # Comparing FTLC and NVCC
 
-Use the source checkout. Install the package with `python3 -m pip install '.[bench]'`.
-Set FTLC, PTXAS and NVCC as in the [README](../README.md). Use complete
+Use the [v0.6.0 source tree](https://github.com/smurz/ftlc-cuda/tree/v0.6.0)
+for the published protocols. Run from its root with the virtual environment active.
+
+```bash
+python3 -m pip install '.[bench]'
+mkdir -p artifacts
+```
+
+Follow the [frontend setup](../README.md#build-a-kernel). Put `ptxas` and
+`nvcc` on `PATH` or set `PTXAS` and `NVCC` to their full paths. Use complete
 CUDA headers including CCCL for the storage conversion examples. Run
 compilation on Linux or WSL. The benchmark runner uses the CUDA driver
 directly on Windows or Linux. On Windows with WSL, use the same checkout
 and install NumPy 2 or later in the Windows Python environment.
+
+## Choose a suite
+
+| Measurement | Inputs | Verification |
+| --- | --- | --- |
+| [Build time](optimization-06.md#build-performance) | 17 files in a batch or per file | `tools/verify_timing.py` |
+| [Individual kernels](optimization-06.md#reproduction) | 30 entries, 99 cases | `benchmarks.report` and `benchmarks.confirm` |
+| [Row reductions](optimization-06.md#separate-row-benchmarks) | 4 additional entries, 12 cases | `benchmarks.report` |
+| [Fused pipelines](fusion.md#reproduce) | 3 chains, 9 cases, 4 implementations | `benchmarks.fusion.report` |
+
+Fusion uses a dedicated build, four arms and multiples of eight pairs.
+Follow its own instructions. The single-kernel commands below use the
+standard build and multiples of six pairs. Keep the suites separate.
 
 ## Compile without a GPU
 
@@ -25,16 +46,17 @@ directory. It warms up each file, then changes file order and alternates
 compiler order in successive passes. It times source to CUBIN, including
 process startup, input verification, frontend, PTX generation and assembly.
 A changed binary on a repeated invocation aborts the measurement. The
-reported total is the median of paired sums over the source files.
+reported total is the median of per-round ratios of the two compiler
+totals over the source files.
 Use `--no-fmad` for the separate NVCC configuration without contraction.
 
 ### Batch compilation
 
 ```bash
-python3 -B tools/check_toolchain.py --out artifacts/cubins05 --arch sm_89 --cooperative --nvcc-guard
-python3 -B tools/verify_build.py artifacts/cubins05 --arch sm_89 --nvcc-guard --cooperative
-python3 -B tools/time_compile.py --batch --cooperative --arch sm_89 --pairs 6 --out artifacts/times05
-python3 -B tools/verify_timing.py artifacts/times05 --build artifacts/cubins05
+python3 -B tools/check_toolchain.py --out artifacts/cubins06 --arch sm_89 --cooperative --nvcc-guard
+python3 -B tools/verify_build.py artifacts/cubins06 --arch sm_89 --nvcc-guard --cooperative
+python3 -B tools/time_compile.py --batch --cooperative --arch sm_89 --pairs 6 --out artifacts/times06
+python3 -B tools/verify_timing.py artifacts/times06 --build artifacts/cubins06
 ```
 
 Batch mode measures one CLI invocation per compiler over the same 17
@@ -52,8 +74,8 @@ process exit. The harness verifies every output against the corresponding
 per-file hash after stopping the clock.
 
 The score is the median of the six paired wall-time ratios (NVCC / FTLC).
-Version 0.5 used a 5x batch threshold. This branch requires at least 7x
-for a batch and 3x for separate invocations. For the latter, omit `--batch`
+The 0.6 performance thresholds are 7× for a batch and 3× for separate
+invocations. For the latter, omit `--batch`
 and use a fresh directory in both timing commands. A missed target causes
 `verify_timing.py` to exit nonzero after reporting the score. The verifier
 checks the order and flags and compares all FTLC images
@@ -70,8 +92,9 @@ Keep the same NVCC flags. Start a new output directory for this build.
 The generated entry includes the ordinary scalar lowering and guards for
 unsupported dimensions. Inspect the entry count in each FTLC build log.
 See [the 0.6 evaluation](optimization-06.md) for flags, restrictions
-and the two-run protocol. Each original-suite run must achieve a 1.30x
-geometric mean and a 1.05x median across cases. `--suite distances`
+and the two-run protocol. The performance check requires both a 1.30×
+geometric mean and a 1.05× median in each run. A missed performance
+target produces a nonzero exit even when every output is correct. `--suite distances`
 selects four additional row reductions. Its results are always separate
 and the confirmation tool rejects it. Use the v0.5.0 checkout to
 reproduce the [previous release](optimization-05.md).
