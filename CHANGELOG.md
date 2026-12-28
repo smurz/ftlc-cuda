@@ -1,27 +1,34 @@
 # Changelog
 
-## 0.8.0 in development
+## [0.8.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.8.0) · 2026-12-28
 
-- FTLC 0.4.26 builds the C17 driver and PTX backend. Make replaces wheel
-  installation in the development checkout. The test oracle remains under
-  `tests/reference`. See the [migration steps](README.md#build-a-kernel).
-- Added content-checked IR, PTX and CUBIN caching, bounded tuning profiles,
-  15 column reductions, and fusion for gather, scatter and row softmax.
-- [0.8 results and reproduction](docs/optimization-08.md) separate compilation,
-  kernel execution, tuning and multi-launch comparisons.
+This release includes the work from the 0.7 development branch.
 
-## 0.7.0 in development
+### Added
 
-- `--batch -j N` compiles independent files concurrently. The default
-  remains serial. The output directory appears only after complete success.
-- The Linux driver hashes the first part of a private FTLC image while
-  copying the remainder. The entire staged executable is verified before use.
-- Ten new [row statistics](examples/extra/statistics.cu) bring the total
-  to 25 guarded schedules. CSR uses fused multiply-add on the cooperative
-  path. A smaller matrix-vector tile reduces live registers.
-- A fused pipeline can now end in a grid-stride partial sum. See the
-  [launch contract](docs/fusion.md#fuse-a-grid-stride-sum) and
-  [evaluation](docs/optimization-07.md).
+- A native C17 driver and PTX backend built with FTLC 0.4.26. The binary
+  archive includes the Linux x86-64 executable and CUDA examples.
+- `--batch -j N` compiles independent files concurrently. A successful
+  batch publishes all outputs together. The default is serial.
+- `--cache-dir` enables content-checked reuse of IR, PTX and CUBINs.
+  `--tuning-profile` applies measured settings to a specific target.
+- Ten row statistics and 15 column reductions bring the total to 40
+  guarded schedules. Cooperative CSR uses fused multiply-add and the
+  matrix-vector tile uses fewer live registers.
+- [Fusion](docs/fusion.md) now supports indexed reads and writes,
+  grid-stride partial sums and row softmax.
+
+### Upgrading from 0.6.0
+
+Use the [native archive](README.md#install-the-binary) or
+[build from source](README.md#build-from-source-and-test). The wheel and
+Python import path have been retired. Keep the same FTLC 0.4.26 frontend
+and `ptxas`. Existing single-file, batch and worker commands still work.
+Check `ftlc-cuda --version` in each build environment. Validate numerical
+results before enabling cooperative schedules on a new workload.
+
+[Performance and verification](docs/optimization-08.md) ·
+[Full changes since 0.6.0](https://github.com/smurz/ftlc-cuda/compare/v0.6.0...v0.8.0)
 
 ## [0.6.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.6.0) · 2026-12-28
 

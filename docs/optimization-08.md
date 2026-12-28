@@ -1,4 +1,10 @@
-# FTLC CUDA 0.8 development measurements
+# FTLC CUDA 0.8.0 measurements
+
+Build timings refer to [the measured C17 revision](https://github.com/smurz/ftlc-cuda/commit/84084b278764228ad2478be9acd3685b85bb0383).
+The release changes the CLI version banner and leaves the lowering code
+unchanged. Both the FTLC and GCC release builds reproduced the measured
+CUBINs across all four offline targets. See [GPU execution](#gpu-execution)
+for the provenance of the execution timings.
 
 ## Native compiler
 
@@ -129,6 +135,13 @@ qualified across all sizes. On large softmax, 16 lanes per group achieved
 entries, so restrict its use to a measured workload.
 
 ## Reproduce
+
+To reproduce the release archives from a Git checkout of `v0.8.0`,
+set `FTLC` to the pinned frontend and run
+`bash tools/package-release.sh 0.8.0 artifacts/package08` after creating
+`artifacts`. The script packages committed files, produces the two archives
+and checks their SHA-256 digests in `artifacts/package08/dist`.
+
 
 Follow the [frontend setup](../README.md#build-a-kernel) and
 [toolkit setup](benchmarks.md). Start from the checkout, keep `FTLC` set

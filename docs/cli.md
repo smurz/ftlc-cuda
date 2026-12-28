@@ -1,10 +1,13 @@
 # FTLC CUDA command line
 
-These examples use the 0.8 development tree. Build it with `make`.
-The [0.6.0 CLI](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/cli.md) covers the released wheel.
-Follow the [setup instructions](../README.md#build-a-kernel), run the commands
-from the repository root and keep the pinned `FTLC` environment variable set.
-Put `build` on your command path or use `./build/ftlc-cuda`.
+Use the [0.8.0 binary](../README.md#install-the-binary) or
+[build from source](../README.md#build-from-source-and-test). Follow the
+[frontend setup](../README.md#build-a-kernel) and run the examples from
+the extracted directory or repository root. Put `bin` or `build` on
+`PATH` and keep `FTLC` set to the pinned executable. Verify the active
+compiler with `ftlc-cuda --version`.
+The [0.6.0 guide](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/cli.md)
+covers the legacy Python wheel.
 
 ## Build one file
 

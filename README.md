@@ -5,53 +5,67 @@ FTLC CUDA uses the [FTLC 0.4.26 frontend](https://github.com/rysana-os/ftlc/rele
 lowers its typed IR to PTX, and calls NVIDIA `ptxas` for CUBIN output.
 Your host program loads and launches the kernels.
 
-[Download 0.6.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.6.0) ·
+[Download 0.8.0](https://github.com/smurz/ftlc-cuda/releases/tag/v0.8.0) ·
 [What's new](CHANGELOG.md) · [CLI guide](docs/cli.md) ·
-[Benchmarks](docs/benchmarks.md) · [License](LICENSE)
+[Benchmarks](docs/optimization-08.md) · [License](LICENSE)
 
-**0.8 development branch** uses a native C17 driver and PTX backend.
-FTLC 0.4.26 can compile the driver directly. The compiler needs no Python
-installation. This checkout supports 40 guarded schedules, indexed and
-normalized [fusion](docs/fusion.md), measured schedule profiles and
-[optional caching](docs/cli.md#reuse-unchanged-work). See the
-[0.8 verification and performance results](docs/optimization-08.md).
-The downloadable 0.6 wheel and historical measurements remain separate.
+**0.8.0 ships a native C17 compiler for Linux x86-64 and WSL.**
+FTLC 0.4.26 builds the compiler itself. You can compile CUDA kernels
+without Python. The release includes 40 guarded schedules, parallel
+batches, [kernel fusion](docs/fusion.md), measured schedule profiles
+and an [optional cache](docs/cli.md#reuse-unchanged-work).
+
+## Install the binary
+
+Start in a new directory. Download the binary archive and its checksum
+list, then verify the archive before extracting it.
+
+```bash
+set -e
+release=https://github.com/smurz/ftlc-cuda/releases/download/v0.8.0
+pkg=ftlc-cuda-0.8.0-linux-x86_64
+curl -fLO "$release/$pkg.tar.gz"
+curl -fLO "$release/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf "$pkg.tar.gz"
+cd "$pkg"
+export PATH="$PWD/bin:$PATH"
+ftlc-cuda --version
+```
+
+Expect `ftlc-cuda 0.8.0 (C17)`. If an older Python installation appears,
+check `command -v ftlc-cuda` or invoke `./bin/ftlc-cuda` directly.
 
 ## Build a kernel
 
-Start from the checkout on Linux x86-64 or WSL with Make. Building PTX
-requires no GPU or CUDA Toolkit. The driver verifies the pinned frontend
-with Linux SHA-256 or the system OpenSSL executable.
+Run this in the extracted package or a source checkout. The pinned
+FTLC frontend is a separate download. If you already have the verified
+executable, set `FTLC` to its absolute path and skip this block.
 
 ```bash
+set -e
 mkdir -p artifacts
 export FTLC="$PWD/artifacts/ftlc"
 curl -fL https://github.com/rysana-os/ftlc/releases/download/0.4.26/ftlc-x64-linux -o "$FTLC"
 echo '35bc9b7788f7ef1c1d06a6cd2fb5c19b9ebf605885cfb7be2b5abb9445e9a61c  artifacts/ftlc' | sha256sum -c -
 chmod +x "$FTLC"
-make
-export PATH="$PWD/build:$PATH"
+```
 
+For a source checkout, [build the driver](#build-from-source-and-test)
+before continuing. The driver checks the frontend with Linux SHA-256 or
+`/usr/bin/openssl`. Generating PTX requires no GPU or CUDA Toolkit.
+
+```bash
+mkdir -p artifacts
 ftlc-cuda examples/elementwise.cu -arch=sm_89 --ptx -o artifacts/elementwise.ptx
 ```
 
-The compiler checks the downloaded FTLC executable before running it.
-The pinned SHA-256 is
-`35bc9b7788f7ef1c1d06a6cd2fb5c19b9ebf605885cfb7be2b5abb9445e9a61c`.
-FTLC and the NVIDIA tools are separate downloads.
-
-For a CUBIN, put `ptxas` on `PATH` or set `PTXAS` to its full path.
-Choose a target supported by your GPU and toolkit.
+For a CUBIN, put NVIDIA `ptxas` on `PATH` or set `PTXAS` to its full
+path. Choose a target supported by your GPU and toolkit.
 
 ```bash
 ftlc-cuda examples/elementwise.cu -arch=sm_89 -v -o artifacts/elementwise.cubin
 ```
-
-Use `make install PREFIX="$HOME/.local"` to install only the native
-driver. Keep `FTLC` set, or put the pinned frontend on `PATH`. For
-an independent host build, use `make CC=gcc OUTPUT=build/ftlc-cuda-gcc`.
-The compiler processes a [subset of device CUDA C++](docs/cli.md).
-It does not build the host program.
 
 ## Fuse elementwise kernels
 
@@ -70,8 +84,9 @@ kernels remain callable with their existing argument order. Use
 disjoint inputs and output, with no other consumers of the intermediate
 arrays. See the [fusion contract and examples](docs/fusion.md).
 
-## 0.8 development measurements
+## 0.8.0 performance
 
+On the [measured revision](https://github.com/smurz/ftlc-cuda/commit/84084b278764228ad2478be9acd3685b85bb0383),
 FTLC built the 25-file C17 compiler in **104.75 ms** versus
 2,722.35 ms with GCC 13.3. The paired speedup was 25.85× on this build.
 
@@ -92,40 +107,7 @@ The C port reproduced the same CUBINs. The [full report](docs/optimization-08.md
 covers the CPU tests, separate column and fusion results, warm cache
 behavior and reproduction commands.
 
-## 0.6.0 performance vs NVCC
-
-### Compilation
-
-Six alternating pairs on a warm local filesystem under WSL, CUDA Toolkit
-13.4.2, FTLC 0.4.26, `-O3`, `--cooperative` and target `sm_89`.
-Both tools built the same 17 files serially without an output cache.
-
-| Source to CUBIN | NVCC median | FTLC CUDA median | Paired speedup |
-| --- | ---: | ---: | ---: |
-| One batch of 17 files | 4.668 s | 0.664 s | **7.082×** |
-| 17 separate CLI processes | 5.093 s | 1.767 s | **2.851×** |
-
-The speedup is the median of paired time ratios. It can differ from the
-ratio of the two medians. [Build protocol and results](docs/optimization-06.md#build-performance)
-
-### GPU execution
-
-One RTX 4080 Laptop GPU, warm CUDA Graph replays and reused inputs.
-The table reports geometric means over the cases in each suite.
-Ratios above 1× favor FTLC CUDA.
-
-| Workload | NVCC baseline | Run 1 | Run 2 |
-| --- | --- | ---: | ---: |
-| [99 individual kernel cases](docs/optimization-06.md#execution-on-one-rtx-4080-laptop-gpu) | Same kernels | 1.2625× | 1.2668× |
-| [9 fused pipeline cases](docs/fusion.md#evaluation) | Separate launches | **2.9084×** | **2.9109×** |
-| Same 9 pipelines | Hand-fused CUDA | 1.2404× | 1.2392× |
-
-The pipeline comparison includes the benefit of removing launches and
-temporary buffers. Against hand-fused CUDA, the median case was 1.00×.
-Large arrays accounted for most of the gain. The median individual
-kernel case was 1.009× and 1.006× in the two runs. Some cases slowed
-down. The [four additional row operations](docs/optimization-06.md#separate-row-benchmarks)
-averaged 1.742× in a separate 12-case run.
+The [0.6.0 report](docs/optimization-06.md) covers the previous Python release.
 
 ## Choose a compilation mode
 
@@ -156,6 +138,16 @@ general CUDA preprocessor or support arbitrary CUDA libraries.
   introducing a new kernel.
 
 ## Build from source and test
+
+Use the [source archive](https://github.com/smurz/ftlc-cuda/releases/download/v0.8.0/ftlc-cuda-0.8.0-source.tar.gz)
+or check out `v0.8.0`. From its root, [set up the frontend](#build-a-kernel),
+then run the following commands with GNU Make.
+
+```bash
+make
+export PATH="$PWD/build:$PATH"
+ftlc-cuda --version
+```
 
 `make` uses the compiler specified by `FTLC` unless `CC` is set.
 `make CC=gcc OUTPUT=build/ftlc-cuda-gcc` produces a second driver.

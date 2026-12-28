@@ -58,8 +58,8 @@ three global loads and a single global store.
 
 ## Fuse a grid-stride sum
 
-In the 0.7 development tree, the last stage can be a grid-stride FP32
-sum. Combine sources into one translation unit and use the checkout.
+The last stage can be a grid-stride FP32 sum. Combine the source files
+into a single translation unit.
 
 ```bash
 mkdir -p artifacts
@@ -175,7 +175,8 @@ python -B -m benchmarks.run --gpu --suite fusion --reference stock --build artif
 python -B -m benchmarks.run --gpu --suite fusion --reference stock --build artifacts/fusion01 --batch 64 --pairs 32 --seed 193357 --output artifacts/b-fusion01.jsonl
 python -B -m benchmarks.fusion.report --build artifacts/fusion01 --confirm artifacts/a-fusion01.jsonl artifacts/b-fusion01.jsonl
 ```
-## Indexed chains and row normalization in 0.8
+
+## Indexed chains and row normalization in 0.8.0
 
 ```bash
 cat examples/elementwise.cu examples/indexed.cu examples/grid_stride.cu examples/softmax.cu > artifacts/chain.cu

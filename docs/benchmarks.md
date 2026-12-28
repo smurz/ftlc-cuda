@@ -1,6 +1,6 @@
 # Comparing FTLC and NVCC
 
-Run from the 0.8 development checkout after building the native driver.
+Run from the [0.8.0 source tree](../README.md#build-from-source-and-test) after building the native driver.
 Use the [0.6.0 protocol](https://github.com/smurz/ftlc-cuda/blob/v0.6.0/docs/benchmarks.md)
 to reproduce the previous release.
 
@@ -20,8 +20,8 @@ and install NumPy 2 or later in the Windows Python environment.
 
 | Measurement | Inputs | Verification |
 | --- | --- | --- |
-| [Build time](optimization-06.md#build-performance) | 17 files in a batch or per file | `tools/verify_timing.py` |
-| [Individual kernels](optimization-06.md#reproduction) | 30 entries, 99 cases | `benchmarks.report` and `benchmarks.confirm` |
+| [Build time](optimization-08.md#build-performance) | 17 files in a batch or per file | `tools/verify_timing.py` |
+| [Individual kernels](optimization-08.md#reproduce) | 30 entries, 99 cases | `benchmarks.report` and `benchmarks.confirm` |
 | [Row reductions](optimization-06.md#separate-row-benchmarks) | 4 additional entries, 12 cases | `benchmarks.report` |
 | [Fused pipelines](fusion.md#reproduce) | 3 chains, 9 cases, 4 implementations | `benchmarks.fusion.report` |
 
@@ -59,10 +59,10 @@ Use `--no-fmad` for the separate NVCC configuration without contraction.
 ### Batch compilation
 
 ```bash
-python3 -B tools/check_toolchain.py --out artifacts/cubins06 --arch sm_89 --cooperative --nvcc-guard
-python3 -B tools/verify_build.py artifacts/cubins06 --arch sm_89 --nvcc-guard --cooperative
-python3 -B tools/time_compile.py --batch --cooperative --arch sm_89 --pairs 6 --out artifacts/times06
-python3 -B tools/verify_timing.py artifacts/times06 --build artifacts/cubins06
+python3 -B tools/check_toolchain.py --out artifacts/cubins08 --arch sm_89 --cooperative --nvcc-guard
+python3 -B tools/verify_build.py artifacts/cubins08 --arch sm_89 --nvcc-guard --cooperative
+python3 -B tools/time_compile.py --batch --cooperative --arch sm_89 --pairs 6 --out artifacts/times08
+python3 -B tools/verify_timing.py artifacts/times08 --build artifacts/cubins08
 ```
 
 Batch mode measures one CLI invocation per compiler over the same 17
@@ -93,8 +93,8 @@ protocol above to estimate the cost of compiling just one modified file.
 ### Parallel batches
 
 ```bash
-python3 -B tools/time_compile.py --batch --jobs 4 --cooperative --arch sm_89 --pairs 6 --out artifacts/parallel07
-python3 -B tools/verify_timing.py artifacts/parallel07 --jobs 4 --build artifacts/cubins06
+python3 -B tools/time_compile.py --batch --jobs 4 --cooperative --arch sm_89 --pairs 6 --out artifacts/parallel08
+python3 -B tools/verify_timing.py artifacts/parallel08 --jobs 4 --build artifacts/cubins08
 ```
 
 FTLC runs one CLI with a bounded worker pool. The NVCC arm uses the same
@@ -110,14 +110,13 @@ Add `--cooperative` to both `tools/check_toolchain.py` and
 Keep the same NVCC flags. Start a new output directory for this build.
 The generated entry includes the ordinary scalar lowering and guards for
 unsupported dimensions. Inspect the entry count in each FTLC build log.
-See [the 0.6 evaluation](optimization-06.md) for flags, restrictions
+See [the 0.8.0 evaluation](optimization-08.md) for flags, restrictions
 and the two-run protocol. The 0.8 performance check requires both a 1.35×
 geometric mean and a 1.05× median in each run. A missed performance
 target produces a nonzero exit even when every output is correct. `--suite distances`
 selects four additional row reductions. `--suite statistics` selects ten more.
 `--suite columns` selects the 15 column operations. Each suite has a separate score. The confirmation tool rejects them as inputs
-to the original comparison. Use the v0.5.0 checkout to
-reproduce the [previous release](optimization-05.md).
+to the original comparison.
 
 ### Map and reduce
 

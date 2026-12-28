@@ -1,12 +1,14 @@
 #include "driver.h"
 
+#define DRIVER_BANNER "ftlc-cuda 0.8.0 (C17)"
+
 static Str env(Str name, Str fallback) {
     Str value = getenv(name);
     return value && *value ? value : fallback;
 }
 static void usage(void) {
-    puts("ftlc-cuda 0.8.0-dev (C17)\n"
-         "Usage: ftlc-cuda [options] SOURCE -o OUTPUT\n"
+    puts(DRIVER_BANNER);
+    puts("Usage: ftlc-cuda [options] SOURCE -o OUTPUT\n"
          "       ftlc-cuda --batch [-j N] SOURCE... -o NEW_DIR\n"
          "       ftlc-cuda --worker < requests.jsonl\n"
          "  -arch=sm_89 | --arch sm_86|sm_89|sm_90|sm_120\n"
@@ -38,7 +40,7 @@ Options options(int argc, char **argv) {
             exit(0);
         }
         if (eq(key, "--version")) {
-            puts("ftlc-cuda 0.8.0-dev (C17)");
+            puts(DRIVER_BANNER);
             exit(0);
         }
         if (eq(key, "-O3")) continue;
